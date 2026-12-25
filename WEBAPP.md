@@ -2,6 +2,7 @@
 
 A small FastAPI wrapper around the OMRChecker engine. Open it on a phone, take a photo of a sheet (or pick a photo/PDF), and get the marked answers and score — or open **Templates** to adapt a template to your own OMR sheet and preview the bubble boxes on a real sheet.
 
+- **Auto-detect by default:** take or choose a photo and press **Check sheet**. The app finds the bubbles, works out the grid/field blocks from that photo, saves a matching `template.json` + `config.json`, and checks the sheet in one step. No template setup needed; the result shows a preview of the detected boxes and links to the generated template.
 - Mobile-first UI with camera capture (`capture="environment"`), drag-and-drop, and optional tilt auto-alignment
 - PDF uploads with an optional page range (e.g. `1-3` or `1, 4`)
 - Layout preview: the headless equivalent of OMRChecker's `--setLayout`, drawn over a test sheet
@@ -30,7 +31,7 @@ The bundled demo templates work out of the box:
 | `demo-mobile` | `samples/sample1/MobileCamera/sheet1.jpg` | Corner-marker crop, roll number + 20 questions, no scoring |
 | `demo-mcq4` | `samples/sample4/IMG_20201116_143512.jpg` | 11 four-option questions scored against `evaluation.json` (+3 / −1 / 0) |
 
-Pick a demo template and press **Try a demo sheet**, then **Check sheet**.
+Keep **Auto · Detect from photo** selected and press **Try a demo sheet**, then **Check sheet** (or pick one of the demo templates to see the manual flow).
 
 To test the password gate locally, set `APP_PASSWORD=secret` before starting uvicorn (any username works in the browser prompt).
 
@@ -72,6 +73,19 @@ Optional environment variables:
 - `runtime/jobs/` keeps the last 24 hours (at most 30 jobs) so the page can restore your last result after a reload; older jobs are pruned automatically.
 
 ## Using your own OMR sheet
+
+### Auto mode (default)
+
+On the **Check** screen, **Auto · Detect from photo** is selected by default. Add a photo (or PDF) of the whole sheet and press **Check sheet**. The server:
+
+1. Decodes the image, resizes to the processing size and runs the same `CropPage` preprocessor OMRChecker uses.
+2. Finds the dominant bubble shapes and clusters them into rows/columns and field blocks (digit columns detect vertical 0–9 blocks; wider grids detect horizontal A/B/C/… MCQ blocks).
+3. Writes a new template folder `templates/auto-<hash>/` with the inferred `template.json`, `config.json` and `meta.json` (an identical layout is reused instead of duplicated).
+4. Runs the check on that template and returns the normal result plus an `auto_config` block with a preview image and block/field summary.
+
+The result card shows the detected boxes drawn on the photo, with **Open template** (edit the layout, config or answer key) and **Use this template** (pin it in the template dropdown for later checks). Auto-detected fields read in order (`d1…` for digit columns, `q1…` for question rows); add an `evaluation.json` under **Answer key** if you want scoring. Generated templates live on the server like any other UI-created template, so on Render's free plan they reset on redeploy/sleep unless copied into the repo. If auto-detection fails (sheet cut off, glare, very low contrast, or a non-grid layout), the app returns a readable message — retake the photo with all four corners visible.
+
+### Manual templates
 
 A template is a folder under `templates/<id>/`:
 
@@ -125,7 +139,8 @@ The repository layout is the source of truth on Render. If you tuned a template 
 ```
 webapp/
   app.py              FastAPI routes, auth guard, security headers, error mapping
-  omr_engine.py       Engine wrapper, template store, job store, layout preview
+  omr_engine.py       Engine wrapper, template store, job store, layout preview, auto-check persistence
+  auto_config.py      Bubble/grid detector that infers template.json + config.json from a photo
   starters/basic/     Blank starter used by "New template"
   static/             index.html, styles.css, app.js, favicon
 templates/            Template folders (demo-mobile, demo-mcq4, your own)
@@ -158,6 +173,7 @@ requirements-web.txt  Engine requirements + headless OpenCV + FastAPI stack
 | `GET` / `DELETE /api/templates/{id}/assets/{name}` | Download or remove an asset. |
 | `POST /api/templates/{id}/layout-preview` | Render layout boxes over a test sheet (returns `{image: "data:image/png;base64,..."}`). |
 | `POST /api/check` | Run a sheet: form fields `template_id`, `file`, optional `auto_align=true|false`, optional `pdf_pages`. |
+| `POST /api/auto-check` | Auto-configure from the photo and check it in one step: form fields `file`, optional `auto_align=true|false`, optional `pdf_pages`. Result includes `auto_config` (`template`, `summary`, `preview`, `created`). |
 | `GET /api/jobs/{job_id}` | Reload a stored result (used to restore the last result after a refresh). |
 | `GET /api/jobs/{job_id}/image/{name}` | Marked sheet image. |
 | `GET /api/jobs/{job_id}/csv` | Results CSV download. |
@@ -167,6 +183,7 @@ Errors are JSON: `{"error": "<friendly message>", "logs": "<trimmed engine log>"
 
 ## Troubleshooting
 
+- **Auto-detect didn't find the layout:** make sure the whole sheet is in frame, in focus, in good light and on a contrasting background. Straight-on photos work best; use **Auto-align tilt** for slight skew. The preview image on the result shows which boxes were detected.
 - **"Corner markers not found" / the preview boxes are far off:** the template doesn't match the sheet. Compare against the bundled demo for the same kind of sheet; the Preview tab shows immediately where the boxes land.
 - **HEIC photos:** not supported by the engine. On iPhone use *Camera → Formats → Most Compatible*, or share/export the photo as JPG.
 - **Blank results on a PDF:** set the page range in the form (or `pdf_params.pdf_page` in `config.json`). Pages start at 1.

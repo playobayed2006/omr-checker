@@ -8,6 +8,7 @@
   const MAX_UPLOAD = 25 * 1024 * 1024;
   const MAX_ASSET = 10 * 1024 * 1024;
   const LAST_JOB_KEY = "omr.lastJob";
+  const AUTO_TEMPLATE_ID = "__auto__";
 
   const FILE_KEYS = {
     layout: "template.json",
@@ -37,7 +38,7 @@
   const state = {
     view: "check",
     templates: [],
-    templateId: null,
+    templateId: AUTO_TEMPLATE_ID,
     file: null,
     previewUrl: null,
     busy: false,
@@ -269,6 +270,10 @@
   // ---------------------------------------------------------------------
   // Templates: list + select
   // ---------------------------------------------------------------------
+  function isAutoMode() {
+    return state.templateId === AUTO_TEMPLATE_ID;
+  }
+
   function getSelectedTemplate() {
     return state.templates.find((t) => t.id === state.templateId) || null;
   }
@@ -295,23 +300,25 @@
     const select = byId("templateSelect");
     const previous = state.templateId;
     select.replaceChildren();
+    const autoOption = document.createElement("option");
+    autoOption.value = AUTO_TEMPLATE_ID;
+    autoOption.textContent = "Auto · Detect from photo";
+    select.append(autoOption);
     for (const template of state.templates) {
       const option = document.createElement("option");
       option.value = template.id;
       option.textContent = template.name;
       select.append(option);
     }
-    const stillExists = state.templates.some((t) => t.id === previous);
+    const stillExists =
+      previous === AUTO_TEMPLATE_ID || state.templates.some((t) => t.id === previous);
     if (stillExists) {
       state.templateId = previous;
     } else {
-      const demo =
-        state.templates.find((t) => t.id === "demo-mobile") ||
-        state.templates.find((t) => t.is_demo);
-      state.templateId = (demo || state.templates[0] || {}).id || null;
+      state.templateId = AUTO_TEMPLATE_ID;
     }
-    select.value = state.templateId || "";
-    select.disabled = state.templates.length === 0 || state.busy;
+    select.value = state.templateId || AUTO_TEMPLATE_ID;
+    select.disabled = state.busy;
 
     const count = byId("templateCount");
     count.hidden = state.templates.length === 0;
@@ -327,6 +334,14 @@
     const badge = byId("templateBadge");
     const hint = byId("templateHint");
     const demo = byId("demoBtn");
+    if (isAutoMode()) {
+      badge.hidden = true;
+      hint.textContent =
+        "Reads the bubble layout from your photo, saves it as a template and checks the sheet. No template needed.";
+      hint.hidden = false;
+      demo.hidden = !state.templates.some((t) => t.id === "demo-mobile");
+      return;
+    }
     if (!template) {
       badge.hidden = true;
       hint.hidden = true;
@@ -1058,8 +1073,8 @@
   // ---------------------------------------------------------------------
   function syncCheckButton() {
     const button = byId("checkBtn");
-    if (!state.busy) button.disabled = !state.file || state.templates.length === 0;
-    byId("templateSelect").disabled = state.busy || state.templates.length === 0;
+    if (!state.busy) button.disabled = !state.file;
+    byId("templateSelect").disabled = state.busy;
   }
 
   function setBusy(busy) {
@@ -1175,14 +1190,15 @@
 
   async function loadDemoSheet() {
     const template = getSelectedTemplate();
-    if (!template) return;
+    const demoId = template && template.is_demo ? template.id : isAutoMode() ? "demo-mobile" : null;
+    if (!demoId) return;
     const link = byId("demoBtn");
     const label = byId("demoLabel");
     const original = label.textContent;
     link.disabled = true;
     label.textContent = "Loading sample…";
     try {
-      const res = await fetch(`/api/demo-sheet/${encodeURIComponent(template.id)}`, {
+      const res = await fetch(`/api/demo-sheet/${encodeURIComponent(demoId)}`, {
         credentials: "same-origin",
       });
       if (!res.ok) {
@@ -1196,7 +1212,7 @@
         throw new ApiError(message);
       }
       const blob = await res.blob();
-      const file = new File([blob], `${template.id}-sample.jpg`, { type: "image/jpeg" });
+      const file = new File([blob], `${demoId}-sample.jpg`, { type: "image/jpeg" });
       setFile(file);
       toast("Sample sheet loaded. Press Check sheet.");
     } catch (err) {
@@ -1252,9 +1268,10 @@
     byId("checkForm").addEventListener("submit", async (event) => {
       event.preventDefault();
       if (state.busy) return;
+      const auto = isAutoMode();
       const template = getSelectedTemplate();
-      if (!template) {
-        showCheckError(new ApiError("Choose a template first, or create one under Templates."));
+      if (!auto && !template) {
+        showCheckError(new ApiError("Choose a template first, or use Auto-detect."));
         return;
       }
       if (!state.file) {
@@ -1268,16 +1285,20 @@
       clearCheckError();
       setBusy(true);
       const form = new FormData();
-      form.append("template_id", template.id);
+      if (!auto) form.append("template_id", template.id);
       form.append("file", state.file, state.file.name || "sheet.jpg");
       form.append("auto_align", byId("autoAlign").checked ? "true" : "false");
       if (isPdfFile(state.file) && byId("pdfPages").value.trim()) {
         form.append("pdf_pages", byId("pdfPages").value.trim());
       }
       try {
-        const result = await api("/api/check", { method: "POST", body: form });
+        const result = await api(auto ? "/api/auto-check" : "/api/check", {
+          method: "POST",
+          body: form,
+        });
         state.result = result;
         rememberLastJob(result.job_id);
+        if (result.auto_config) await refreshTemplates();
         renderResult(result);
         if (window.matchMedia("(max-width: 959px)").matches) {
           byId("result").scrollIntoView({ block: "start" });
@@ -1399,6 +1420,77 @@
     return card;
   }
 
+  function renderAutoConfig(info) {
+    const template = info && info.template ? info.template : {};
+    const summary = info && info.summary ? info.summary : {};
+    const blocks = Array.isArray(summary.blocks) ? summary.blocks : [];
+    const card = el("section", "auto-card");
+
+    const head = el("div", "auto-head");
+    const heading = el("div", "auto-heading");
+    heading.append(el("p", "eyebrow", "Auto-configured template"));
+    heading.append(el("h3", "auto-title", template.name || "Detected layout"));
+    const parts = [];
+    if (summary.fields !== undefined) {
+      parts.push(`${summary.fields} field${summary.fields === 1 ? "" : "s"}`);
+    }
+    if (summary.block_count !== undefined) {
+      parts.push(`${summary.block_count} block${summary.block_count === 1 ? "" : "s"}`);
+    }
+    const digitBlocks = blocks.filter((block) => block.kind === "digits").length;
+    const mcqBlocks = blocks.filter((block) => block.kind === "mcq").length;
+    if (digitBlocks && mcqBlocks) {
+      parts.push(`${digitBlocks} digit col${digitBlocks === 1 ? "" : "s"}, ${mcqBlocks} question block${mcqBlocks === 1 ? "" : "s"}`);
+    } else if (digitBlocks) {
+      parts.push(`${digitBlocks} digit col${digitBlocks === 1 ? "" : "s"}`);
+    } else if (mcqBlocks) {
+      parts.push(`${mcqBlocks} question block${mcqBlocks === 1 ? "" : "s"}`);
+    }
+    if (parts.length) heading.append(el("p", "auto-sub", parts.join("  ·  ")));
+    head.append(heading);
+    const badge = el(
+      "span",
+      `pill${info.created ? " pill-good" : ""}`,
+      info.created ? "New template saved" : "Saved template reused"
+    );
+    head.append(badge);
+    card.append(head);
+
+    if (info.preview) {
+      const frame = el("div", "auto-preview");
+      const img = el("img", "auto-preview-img");
+      img.src = info.preview;
+      img.alt = "Detected bubble boxes drawn on the photographed sheet";
+      img.loading = "lazy";
+      img.decoding = "async";
+      frame.append(img);
+      card.append(frame);
+    }
+
+    const actions = el("div", "auto-actions");
+    const open = el("button", "btn btn-primary btn-sm");
+    open.type = "button";
+    open.textContent = "Open template";
+    open.addEventListener("click", async () => {
+      switchView("templates");
+      await refreshTemplates();
+      await openEditor(template.id, "layout");
+    });
+    const use = el("button", "btn btn-sm");
+    use.type = "button";
+    use.textContent = "Use this template";
+    use.addEventListener("click", () => {
+      state.templateId = template.id;
+      const select = byId("templateSelect");
+      if (select) select.value = template.id;
+      updateTemplateHints();
+      toast("Template selected for checks");
+    });
+    actions.append(open, use);
+    card.append(actions);
+    return card;
+  }
+
   function renderResult(result) {
     const root = byId("result");
     root.replaceChildren();
@@ -1434,6 +1526,10 @@
       head.append(csv);
     }
     root.append(head);
+
+    if (result.auto_config) {
+      root.append(renderAutoConfig(result.auto_config));
+    }
 
     // Score card (only when at least one page was read)
     if (pages.length) {

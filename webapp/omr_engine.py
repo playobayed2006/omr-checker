@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -46,6 +47,7 @@ from src.utils.parsing import (
 )
 from src.utils.file import load_json
 from src.utils.parsing import open_template_with_defaults
+from webapp import auto_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = Path(
@@ -1041,6 +1043,157 @@ def run_omr(
             )
             _cleanup_jobs()
             return result
+
+
+# --------------------------------------------------------------------------
+# Auto-configuration: infer a template from an uploaded sheet photo
+# --------------------------------------------------------------------------
+def _auto_template_names(filename: str, summary: dict[str, Any]) -> tuple[str, str]:
+    safe = _safe_upload_name(filename or "sheet.jpg", ".jpg")
+    stem = Path(safe).stem or "sheet"
+    name = f"Auto · {stem[:44]}"
+    description = (
+        f"Auto-configured from {stem[:60]} · "
+        f"{summary.get('fields', 0)} fields in {summary.get('block_count', 0)} blocks."
+    )
+    return name[:60], description[:300]
+
+
+def _store_auto_template(
+    template: dict[str, Any],
+    config: dict[str, Any],
+    filename: str,
+    summary: dict[str, Any],
+) -> tuple[str, str, bool]:
+    """Persist an inferred template, reusing an identical one when possible."""
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"template": template, "config": config},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:10]
+    base_id = f"auto-{digest}"
+    template_text = json.dumps(template, indent=2) + "\n"
+    config_text = json.dumps(config, indent=2) + "\n"
+    name, description = _auto_template_names(filename, summary)
+
+    for suffix in range(1, 50):
+        template_id = base_id if suffix == 1 else f"{base_id}-{suffix}"
+        dest = (TEMPLATES_DIR / template_id).resolve()
+        if dest.parent != TEMPLATES_DIR.resolve():
+            continue
+        if dest.exists():
+            try:
+                existing_template = _read_json_file(dest / TEMPLATE_FILENAME)
+                existing_config = _read_json_file(dest / CONFIG_FILENAME)
+            except Exception:
+                continue
+            if existing_template == template and existing_config == config:
+                stored_name, _ = _read_meta(dest)
+                return template_id, stored_name, False
+            continue
+
+        dest.mkdir(parents=True)
+        try:
+            (dest / TEMPLATE_FILENAME).write_text(template_text, encoding="utf-8")
+            (dest / CONFIG_FILENAME).write_text(config_text, encoding="utf-8")
+            _write_meta(dest, name, description)
+            _validate_template_in_workspace(dest, template_text)
+        except Exception:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+        return template_id, name, True
+
+    raise OMRError("Could not save the auto-configured template. Try again.")
+
+
+def auto_check_sheet(
+    filename: str,
+    data: bytes,
+    *,
+    auto_align: bool = False,
+    pdf_pages: str | None = None,
+) -> dict[str, Any]:
+    """Infer a template from the photo, save it, then run it on the upload."""
+    if not data:
+        raise OMRError("The uploaded file is empty.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise OMRError("File is too large. Keep photos or PDFs under 25 MB.")
+    ext = Path(filename or "").suffix.lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise OMRError("Unsupported file type. Upload a JPG, PNG or PDF.")
+    _precheck_upload(ext, data)
+    started = time.time()
+
+    with RUN_LOCK:
+        try:
+            detection = auto_config.detect_template(filename or "sheet.jpg", data)
+        except auto_config.AutoConfigError as exc:
+            raise OMRError(str(exc)) from None
+        except OMRError:
+            raise
+        except Exception:
+            logger.exception("Auto-configuration failed for %s", filename)
+            raise OMRError(
+                "Could not analyze this photo. Make sure the whole sheet is visible, "
+                "in good light, and try again."
+            ) from None
+
+        template = detection["template"]
+        config = detection["config"]
+        summary = detection["summary"]
+
+        merged_template = OVERRIDE_MERGER.merge(
+            json.loads(json.dumps(TEMPLATE_DEFAULTS)), template
+        )
+        issues = _validate_schema("template", merged_template)
+        if issues:
+            raise OMRError("The auto-configured layout was invalid:\n" + "\n".join(issues))
+        merged_config = OVERRIDE_MERGER.merge(
+            json.loads(json.dumps(CONFIG_DEFAULTS)), config
+        )
+        issues = _validate_schema("config", merged_config)
+        if issues:
+            raise OMRError("The auto-configured config was invalid:\n" + "\n".join(issues))
+
+        try:
+            template_id, template_name, created = _store_auto_template(
+                template, config, filename or "sheet.jpg", summary
+            )
+        except OMRError:
+            raise
+        except Exception as exc:
+            logger.exception("Saving the auto-configured template failed")
+            raise OMRError(
+                f"The auto-configured template could not be saved: {exc}"
+            ) from None
+
+        result = run_omr(
+            template_id,
+            filename,
+            data,
+            auto_align=auto_align,
+            pdf_pages=pdf_pages,
+        )
+        result["duration_ms"] = int((time.time() - started) * 1000)
+        result["template"] = {"id": template_id, "name": template_name}
+        result["auto_config"] = {
+            "template": {"id": template_id, "name": template_name},
+            "summary": summary,
+            "preview": detection.get("preview"),
+            "created": created,
+            "page_dimensions": template.get("pageDimensions"),
+            "bubble_dimensions": template.get("bubbleDimensions"),
+        }
+        result_path = JOBS_DIR / result["job_id"] / "result.json"
+        try:
+            result_path.write_text(
+                json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception:
+            logger.exception("Could not persist auto_config result metadata")
+        return result
 
 
 # --------------------------------------------------------------------------

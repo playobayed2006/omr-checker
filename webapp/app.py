@@ -193,6 +193,23 @@ async def check_sheet(
     return _decorate_result(result)
 
 
+@app.post("/api/auto-check")
+async def auto_check_sheet(
+    file: UploadFile = File(...),
+    auto_align: str | None = Form(default=None),
+    pdf_pages: str | None = Form(default=None),
+):
+    data = await _read_upload(file, omr_engine.MAX_UPLOAD_BYTES)
+    result = await run_in_threadpool(
+        omr_engine.auto_check_sheet,
+        file.filename or "sheet.jpg",
+        data,
+        auto_align=_truthy(auto_align),
+        pdf_pages=pdf_pages,
+    )
+    return _decorate_result(result)
+
+
 def _decorate_result(result: dict[str, Any]) -> dict[str, Any]:
     job_id = result["job_id"]
     for page in result.get("pages", []):
