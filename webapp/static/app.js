@@ -92,10 +92,6 @@
     return n.toFixed(2).replace(/\.?0+$/, "");
   }
 
-  function prefersReducedMotion() {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-
   function isPdfFile(file) {
     return Boolean(file) && (file.type === "application/pdf" || /\.pdf$/i.test(file.name || ""));
   }
@@ -1085,10 +1081,7 @@
     const box = byId("checkError");
     setMsg(box, { text: err.message || "Something went wrong.", logs: err.logs || "" });
     window.requestAnimationFrame(() => {
-      box.scrollIntoView({
-        block: "nearest",
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-      });
+      box.scrollIntoView({ block: "nearest" });
     });
   }
 
@@ -1287,10 +1280,7 @@
         rememberLastJob(result.job_id);
         renderResult(result);
         if (window.matchMedia("(max-width: 959px)").matches) {
-          byId("result").scrollIntoView({
-            behavior: prefersReducedMotion() ? "auto" : "smooth",
-            block: "start",
-          });
+          byId("result").scrollIntoView({ block: "start" });
         }
       } catch (err) {
         state.result = null;
@@ -1343,26 +1333,6 @@
     } catch (_err) {
       forgetLastJob();
     }
-  }
-
-  function animateNumber(node, target) {
-    const finalText = formatScore(target);
-    if (prefersReducedMotion() || !Number.isFinite(target) || target === 0) {
-      node.textContent = finalText;
-      return;
-    }
-    const integer = Math.abs(target - Math.round(target)) < 1e-9;
-    const started = performance.now();
-    const duration = 700;
-    const step = (now) => {
-      const progress = Math.min(1, (now - started) / duration);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      if (integer) node.textContent = String(Math.round(target * eased));
-      else node.textContent = formatScore(target * eased);
-      if (progress < 1) requestAnimationFrame(step);
-      else node.textContent = finalText;
-    };
-    requestAnimationFrame(step);
   }
 
   function renderPageCard(page, index) {
@@ -1491,7 +1461,7 @@
       for (const part of statParts) stats.append(el("span", null, part));
       card.append(stats);
       root.append(card);
-      animateNumber(value, Number(total) || 0);
+      value.textContent = formatScore(Number(total) || 0);
     }
 
     // Page problems

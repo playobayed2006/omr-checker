@@ -3,19 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f3efe6">
-  <meta name="description" content="Scan OMR answer sheets with your phone camera and read every bubble in seconds. Bring your own template.">
-  <title>OMR Checker — scan sheets from your phone</title>
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Scan OMR answer sheets with your phone camera and grade them against your answer key.">
+  <title>OMR Checker</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="/static/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/static/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <!-- SVG sprite -->
+  <!-- SVG icon sprite -->
   <svg class="svg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.8h3.6L13.9 6h3.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m4 16.5 4.5-4 3.5 3 2.5-2.2 5 4.2"/></symbol>
@@ -39,21 +37,7 @@
 
   <header class="topbar">
     <div class="page topbar-inner">
-      <a class="brand" href="#check" id="brandLink" aria-label="OMR Checker home">
-        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
-          <rect x="3" y="2" width="34" height="36" rx="6" fill="#fffdf8" stroke="currentColor" stroke-width="2.2"/>
-          <circle cx="13" cy="13.5" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
-          <circle cx="27" cy="13.5" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
-          <circle cx="13" cy="26.5" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
-          <circle class="brand-mark-fill" cx="27" cy="26.5" r="5"/>
-          <path d="M24.6 26.7l1.7 1.8 3.2-3.5" fill="none" stroke="#fffdf8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span class="brand-text">
-          <span class="brand-name">OMR Checker</span>
-          <span class="brand-tag">Scan sheets from your phone</span>
-        </span>
-      </a>
-
+      <a class="brand" href="#check" id="brandLink">OMR Checker</a>
       <nav class="tabs" role="tablist" aria-label="Sections">
         <button type="button" class="tab is-active" role="tab" id="tab-check" aria-selected="true" aria-controls="view-check" data-view="check">Check</button>
         <button type="button" class="tab" role="tab" id="tab-templates" aria-selected="false" aria-controls="view-templates" data-view="templates" tabindex="-1">Templates<span class="tab-count" id="templateCount" hidden>0</span></button>
@@ -63,174 +47,93 @@
 
   <main id="main">
     <!-- ============================= CHECK ============================= -->
-    <section id="view-check" class="view is-active" role="tabpanel" aria-labelledby="tab-check">
-      <div class="page check-layout">
-        <div class="check-lead">
-          <p class="eyebrow"><span class="eyebrow-dot"></span>OMRChecker in your browser</p>
-          <h1>Snap the sheet.<br><em>Get the marks.</em></h1>
-          <p class="lead-copy">Pick a template, photograph the whole sheet, and every bubble is read for you — graded against your answer key when the template has one.</p>
-          <dl class="lead-facts">
-            <div>
-              <dt>JPG · PNG · PDF</dt>
-              <dd>Phone photos, scans and multi-page PDFs</dd>
-            </div>
-            <div>
-              <dt>Up to 25 MB</dt>
-              <dd>One sheet at a time, read in seconds</dd>
-            </div>
-            <div>
-              <dt>Your own sheets</dt>
-              <dd>Edit the template layout and answer key under Templates</dd>
-            </div>
-          </dl>
-        </div>
+    <section id="view-check" class="view" role="tabpanel" aria-labelledby="tab-check">
+      <div class="page">
+        <h1>Check an OMR sheet</h1>
+        <p class="intro">Choose a template, add a photo of the whole sheet (or a JPG, PNG or PDF file), and press Check sheet.</p>
 
-        <div class="check-panel">
-          <form id="checkForm" class="sheet-card" novalidate>
-            <div class="field">
-              <div class="field-head">
-                <div class="field-head-left">
-                  <label for="templateSelect" class="label">Template</label>
-                  <span class="badge badge-good" id="templateBadge" hidden>Answer key</span>
+        <form id="checkForm" class="card" novalidate>
+          <div class="field">
+            <div class="field-head">
+              <div class="field-head-left">
+                <label for="templateSelect" class="label">Template</label>
+                <span class="badge badge-good" id="templateBadge" hidden>Answer key</span>
+              </div>
+              <button type="button" class="text-link" id="manageTemplatesLink">Manage templates</button>
+            </div>
+            <div class="select-wrap">
+              <select id="templateSelect" name="template_id" class="select" required></select>
+              <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+            </div>
+            <p class="field-hint" id="templateHint" hidden></p>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <span class="label" id="uploadLabel">Sheet photo or PDF</span>
+              <span class="field-meta" id="fileMeta"></span>
+            </div>
+
+            <div class="drop" id="dropZone" aria-labelledby="uploadLabel">
+              <div class="drop-empty" id="dropEmpty">
+                <svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                <p class="drop-title">No file chosen</p>
+                <p class="drop-hint">JPG, PNG or PDF, up to 25 MB. Keep all four corners in frame.</p>
+              </div>
+
+              <div class="drop-filled" id="dropFilled" hidden>
+                <img id="dropImg" class="drop-img" alt="" hidden>
+                <div class="drop-file" id="dropFile" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>
+                  <span class="drop-file-name" id="dropFileName"></span>
                 </div>
-                <button type="button" class="text-link" id="manageTemplatesLink">Manage templates</button>
-              </div>
-              <div class="select-wrap">
-                <select id="templateSelect" name="template_id" class="select" required></select>
-                <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
-              </div>
-              <p class="field-hint" id="templateHint" hidden></p>
-            </div>
-
-            <div class="field">
-              <div class="field-head">
-                <span class="label" id="uploadLabel">Sheet photo</span>
-                <span class="field-meta" id="fileMeta"></span>
-              </div>
-              <div class="drop" id="dropZone" aria-labelledby="uploadLabel">
-                <span class="corner corner-tl" aria-hidden="true"></span>
-                <span class="corner corner-tr" aria-hidden="true"></span>
-                <span class="corner corner-bl" aria-hidden="true"></span>
-                <span class="corner corner-br" aria-hidden="true"></span>
-
-                <div class="drop-empty" id="dropEmpty">
-                  <svg class="sheet-art" viewBox="0 0 220 168" aria-hidden="true">
-                    <g transform="rotate(-4 110 84)">
-                      <rect x="48" y="10" width="124" height="148" rx="8" class="sa-paper"/>
-                      <rect x="57" y="19" width="9" height="9" class="sa-ink"/>
-                      <rect x="154" y="19" width="9" height="9" class="sa-ink"/>
-                      <rect x="57" y="140" width="9" height="9" class="sa-ink"/>
-                      <rect x="154" y="140" width="9" height="9" class="sa-ink"/>
-                      <rect x="78" y="32" width="44" height="7" rx="3.5" class="sa-field"/>
-                      <rect x="126" y="32" width="20" height="7" rx="3.5" class="sa-field"/>
-                      <line x1="72" y1="49" x2="148" y2="49" class="sa-rule"/>
-                      <g class="sa-row">
-                        <rect x="62" y="62.5" width="8" height="3" rx="1.5" class="sa-field"/>
-                        <circle cx="84" cy="64" r="4.6" class="sa-bubble"/>
-                        <circle cx="100" cy="64" r="4.6" class="sa-bubble"/>
-                        <circle cx="116" cy="64" r="4.6" class="sa-fill"/>
-                        <circle cx="132" cy="64" r="4.6" class="sa-bubble"/>
-                        <circle cx="148" cy="64" r="4.6" class="sa-bubble"/>
-                      </g>
-                      <g class="sa-row">
-                        <rect x="62" y="78.5" width="8" height="3" rx="1.5" class="sa-field"/>
-                        <circle cx="84" cy="80" r="4.6" class="sa-fill"/>
-                        <circle cx="100" cy="80" r="4.6" class="sa-bubble"/>
-                        <circle cx="116" cy="80" r="4.6" class="sa-bubble"/>
-                        <circle cx="132" cy="80" r="4.6" class="sa-bubble"/>
-                        <circle cx="148" cy="80" r="4.6" class="sa-bubble"/>
-                      </g>
-                      <g class="sa-row">
-                        <rect x="62" y="94.5" width="8" height="3" rx="1.5" class="sa-field"/>
-                        <circle cx="84" cy="96" r="4.6" class="sa-bubble"/>
-                        <circle cx="100" cy="96" r="4.6" class="sa-bubble"/>
-                        <circle cx="116" cy="96" r="4.6" class="sa-bubble"/>
-                        <circle cx="132" cy="96" r="4.6" class="sa-bubble"/>
-                        <circle cx="148" cy="96" r="4.6" class="sa-fill"/>
-                      </g>
-                      <g class="sa-row">
-                        <rect x="62" y="110.5" width="8" height="3" rx="1.5" class="sa-field"/>
-                        <circle cx="84" cy="112" r="4.6" class="sa-bubble"/>
-                        <circle cx="100" cy="112" r="4.6" class="sa-fill"/>
-                        <circle cx="116" cy="112" r="4.6" class="sa-bubble"/>
-                        <circle cx="132" cy="112" r="4.6" class="sa-bubble"/>
-                        <circle cx="148" cy="112" r="4.6" class="sa-bubble"/>
-                      </g>
-                      <g class="sa-row">
-                        <rect x="62" y="126.5" width="8" height="3" rx="1.5" class="sa-field"/>
-                        <circle cx="84" cy="128" r="4.6" class="sa-bubble"/>
-                        <circle cx="100" cy="128" r="4.6" class="sa-bubble"/>
-                        <circle cx="116" cy="128" r="4.6" class="sa-bubble"/>
-                        <circle cx="132" cy="128" r="4.6" class="sa-fill"/>
-                        <circle cx="148" cy="128" r="4.6" class="sa-bubble"/>
-                      </g>
-                    </g>
-                  </svg>
-                  <p class="drop-title">Take a photo of your sheet</p>
-                  <p class="drop-hint">Whole sheet in frame, all four corners visible, no glare.</p>
-                </div>
-
-                <div class="drop-filled" id="dropFilled" hidden>
-                  <img id="dropImg" class="drop-img" alt="" hidden>
-                  <div class="drop-file" id="dropFile" hidden>
-                    <span class="drop-file-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg></span>
-                    <span class="drop-file-name" id="dropFileName"></span>
-                    <span class="drop-file-sub">PDF document</span>
-                  </div>
-                </div>
-
-                <button type="button" class="icon-btn drop-remove" id="removeFileBtn" aria-label="Remove chosen file" title="Remove file" hidden>
-                  <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
-                </button>
               </div>
 
-              <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
-              <input type="file" id="fileInput" accept="image/*,application/pdf" hidden>
-
-              <div class="upload-actions">
-                <button type="button" class="btn btn-ink" id="takePhotoBtn">
-                  <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
-                  <span>Take photo</span>
-                </button>
-                <button type="button" class="btn btn-secondary" id="chooseFileBtn">
-                  <svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>
-                  <span>Choose file</span>
-                </button>
-              </div>
-              <button type="button" class="text-link demo-link" id="demoBtn" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
-                <span id="demoLabel">Try a demo sheet</span>
+              <button type="button" class="icon-btn drop-remove" id="removeFileBtn" aria-label="Remove chosen file" title="Remove file" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
               </button>
             </div>
 
-            <fieldset class="options">
-              <legend class="sr-only">Options</legend>
-              <label class="switch-row">
-                <span class="switch-copy">
-                  <span class="switch-title">Auto-align tilt</span>
-                  <span class="switch-sub">Straighten skewed photos before reading.</span>
-                </span>
-                <input type="checkbox" id="autoAlign" class="switch-input" role="switch">
-                <span class="switch-ui" aria-hidden="true"></span>
-              </label>
+            <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+            <input type="file" id="fileInput" accept="image/*,application/pdf" hidden>
 
-              <div class="field pdf-pages" id="pdfPagesField" hidden>
-                <label for="pdfPages" class="label">PDF pages</label>
-                <input type="text" id="pdfPages" name="pdf_pages" class="text-input" placeholder="all, or 1-3" autocomplete="off" spellcheck="false">
-                <p class="field-hint">Leave blank for every page, or name a range like <code>1-3</code> or <code>1,4</code>.</p>
-              </div>
-            </fieldset>
-
-            <button type="submit" class="btn btn-primary btn-check" id="checkBtn">
-              <span class="spinner" aria-hidden="true"></span>
-              <span class="btn-label" id="checkBtnLabel">Check sheet</span>
+            <div class="upload-actions">
+              <button type="button" class="btn btn-primary" id="takePhotoBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>
+                <span>Take photo</span>
+              </button>
+              <button type="button" class="btn" id="chooseFileBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>
+                <span>Choose file</span>
+              </button>
+            </div>
+            <button type="button" class="text-link demo-link" id="demoBtn" hidden>
+              <span id="demoLabel">Try a demo sheet</span>
             </button>
-            <p class="fine-line" id="busyNote" hidden>Reading the bubbles. A long PDF can take a little while.</p>
-          </form>
+          </div>
 
-          <div id="checkError" role="alert" hidden></div>
-          <section id="result" class="result" aria-live="polite" hidden></section>
-        </div>
+          <fieldset class="options">
+            <legend>Options</legend>
+            <label class="check-row">
+              <input type="checkbox" id="autoAlign">
+              <span>Auto-align tilt<small>Straighten skewed photos before reading.</small></span>
+            </label>
+            <div class="field pdf-pages" id="pdfPagesField" hidden>
+              <label for="pdfPages" class="label">PDF pages</label>
+              <input type="text" id="pdfPages" name="pdf_pages" class="text-input" placeholder="all, or 1-3" autocomplete="off" spellcheck="false">
+              <p class="field-hint">Leave blank for every page, or enter a range like 1-3.</p>
+            </div>
+          </fieldset>
+
+          <button type="submit" class="btn btn-primary btn-block" id="checkBtn">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="checkBtnLabel">Check sheet</span>
+          </button>
+          <p class="field-hint" id="busyNote" hidden>Reading the sheet. A long PDF can take a little while.</p>
+        </form>
+
+        <div id="checkError" role="alert" hidden></div>
+        <section id="result" class="result" aria-live="polite" hidden></section>
       </div>
     </section>
 
@@ -240,8 +143,8 @@
         <div id="templateListView">
           <div class="view-head">
             <div>
-              <p class="eyebrow"><span class="eyebrow-dot"></span>Your sheets</p>
-              <h2 class="view-title">Templates</h2>
+              <h1>Templates</h1>
+              <p class="intro">Set up the layout and answer key for each sheet you want to check.</p>
             </div>
             <button type="button" class="btn btn-primary" id="newTemplateBtn">
               <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
@@ -249,51 +152,31 @@
             </button>
           </div>
 
-          <p class="storage-note">
-            <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
-            <span>Changes are saved on this server. On Render's free plan the disk is temporary, so templates edited here reset on redeploy or a cold restart. For keeps, copy the template folder into <code>templates/</code> in your GitHub repo.</span>
+          <p class="note">
+            Changes made here are saved on the server. On Render's free plan the disk is temporary, so templates edited in the browser reset on redeploy or after the service sleeps. To keep a template, copy its folder into <code>templates/</code> in your GitHub repo.
           </p>
 
           <div id="templateList" class="template-grid"></div>
-          <div id="templateListEmpty" class="empty-card" hidden>
-            <svg class="sheet-art sheet-art-sm" viewBox="0 0 220 168" aria-hidden="true">
-              <g transform="rotate(-4 110 84)">
-                <rect x="48" y="10" width="124" height="148" rx="8" class="sa-paper"/>
-                <rect x="57" y="19" width="9" height="9" class="sa-ink"/>
-                <rect x="154" y="19" width="9" height="9" class="sa-ink"/>
-                <rect x="57" y="140" width="9" height="9" class="sa-ink"/>
-                <rect x="154" y="140" width="9" height="9" class="sa-ink"/>
-                <rect x="78" y="34" width="44" height="7" rx="3.5" class="sa-field"/>
-                <line x1="72" y1="52" x2="148" y2="52" class="sa-rule"/>
-                <rect x="62" y="62" width="8" height="3" rx="1.5" class="sa-field"/>
-                <circle cx="84" cy="64" r="4.6" class="sa-bubble"/><circle cx="100" cy="64" r="4.6" class="sa-bubble"/><circle cx="116" cy="64" r="4.6" class="sa-bubble"/><circle cx="132" cy="64" r="4.6" class="sa-bubble"/>
-                <rect x="62" y="78" width="8" height="3" rx="1.5" class="sa-field"/>
-                <circle cx="84" cy="80" r="4.6" class="sa-bubble"/><circle cx="100" cy="80" r="4.6" class="sa-bubble"/><circle cx="116" cy="80" r="4.6" class="sa-bubble"/><circle cx="132" cy="80" r="4.6" class="sa-bubble"/>
-                <rect x="62" y="94" width="8" height="3" rx="1.5" class="sa-field"/>
-                <circle cx="84" cy="96" r="4.6" class="sa-bubble"/><circle cx="100" cy="96" r="4.6" class="sa-bubble"/><circle cx="116" cy="96" r="4.6" class="sa-bubble"/><circle cx="132" cy="96" r="4.6" class="sa-bubble"/>
-              </g>
-            </svg>
-            <h3>No templates yet</h3>
-            <p>Create one to describe where the bubbles sit on your sheet.</p>
+          <div id="templateListEmpty" class="card empty-card" hidden>
+            <p><strong>No templates yet.</strong> Create one to describe where the bubbles sit on your sheet.</p>
             <button type="button" class="btn btn-primary" id="emptyNewTemplateBtn">New template</button>
           </div>
         </div>
 
         <div id="templateEditor" hidden>
+          <button type="button" class="text-link back-link" id="editorBackBtn">
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+            <span>All templates</span>
+          </button>
+
           <div class="editor-head">
-            <button type="button" class="text-link back-link" id="editorBackBtn">
-              <svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
-              <span>All templates</span>
-            </button>
-            <div class="editor-title-row">
-              <div class="editor-title-text">
-                <h2 class="view-title" id="editorTitle">Template</h2>
-                <p class="editor-sub" id="editorSub"></p>
-              </div>
-              <button type="button" class="icon-btn icon-btn-danger" id="editorDeleteBtn" aria-label="Delete template" title="Delete template">
-                <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
-              </button>
+            <div class="editor-title-text">
+              <h1 id="editorTitle">Template</h1>
+              <p class="field-hint" id="editorSub"></p>
             </div>
+            <button type="button" class="icon-btn icon-btn-danger" id="editorDeleteBtn" aria-label="Delete template" title="Delete template">
+              <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+            </button>
           </div>
 
           <div class="editor-tabs" role="tablist" aria-label="Template files">
@@ -308,11 +191,11 @@
           <div class="editor-panels">
             <!-- Layout -->
             <div id="epanel-layout" class="editor-panel" role="tabpanel" aria-labelledby="etab-layout">
-              <p class="editor-help"><code>template.json</code> tells OMRChecker where every bubble sits: page size, bubble size, field blocks and pre-processors. After saving, open <strong>Preview</strong> and check the boxes land on a real photo.</p>
+              <p class="editor-help"><code>template.json</code> tells OMRChecker where every bubble sits: page size, bubble size, field blocks and pre-processors. Save, then open <strong>Preview</strong> to check the boxes on a real photo.</p>
               <div class="editor-toolbar">
                 <span class="file-chip">template.json</span>
                 <div class="toolbar-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" data-format="layout">Format</button>
+                  <button type="button" class="btn btn-sm" data-format="layout">Format</button>
                   <button type="button" class="btn btn-primary btn-sm" data-save="layout">Save layout</button>
                 </div>
               </div>
@@ -322,11 +205,11 @@
 
             <!-- Config -->
             <div id="epanel-config" class="editor-panel" role="tabpanel" aria-labelledby="etab-config" hidden>
-              <p class="editor-help"><code>config.json</code> tunes detection: alignment, thresholds, PDF page range. Blank is fine. Display and save levels are always forced to <code>0</code> on the server so no preview windows open.</p>
+              <p class="editor-help"><code>config.json</code> sets detection options such as alignment, thresholds and the PDF page range. Display and save image levels are always forced to <code>0</code> on the server.</p>
               <div class="editor-toolbar">
                 <span class="file-chip">config.json</span>
                 <div class="toolbar-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" data-format="config">Format</button>
+                  <button type="button" class="btn btn-sm" data-format="config">Format</button>
                   <button type="button" class="btn btn-primary btn-sm" data-save="config">Save config</button>
                 </div>
               </div>
@@ -349,8 +232,8 @@
               <div class="editor-toolbar">
                 <span class="file-chip">evaluation.json</span>
                 <div class="toolbar-actions">
-                  <button type="button" class="btn btn-secondary btn-sm" id="fillExampleBtn">Fill example</button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-format="evaluation">Format</button>
+                  <button type="button" class="btn btn-sm" id="fillExampleBtn">Fill example</button>
+                  <button type="button" class="btn btn-sm" data-format="evaluation">Format</button>
                   <button type="button" class="btn btn-primary btn-sm" data-save="evaluation">Save answer key</button>
                 </div>
               </div>
@@ -374,15 +257,15 @@
 
             <!-- Assets -->
             <div id="epanel-assets" class="editor-panel" role="tabpanel" aria-labelledby="etab-assets" hidden>
-              <p class="editor-help">Marker images and CSV answer keys live here, next to the JSON files. Keep each file name matching what the JSON references, like <code>omr_marker.jpg</code> or <code>answer_key.csv</code>.</p>
+              <p class="editor-help">Marker images and CSV answer keys live next to the JSON files. Keep each file name matching what the JSON references, such as <code>omr_marker.jpg</code> or <code>answer_key.csv</code>.</p>
               <ul id="assetList" class="asset-list"></ul>
               <div class="asset-upload">
                 <input type="file" id="assetInput" accept=".jpg,.jpeg,.png,.csv,image/jpeg,image/png,text/csv" hidden>
-                <button type="button" class="btn btn-secondary" id="assetPickBtn">
+                <button type="button" class="btn" id="assetPickBtn">
                   <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
                   <span>Choose file</span>
                 </button>
-                <span class="field-meta asset-chosen" id="assetChosen"></span>
+                <span class="field-meta" id="assetChosen"></span>
                 <button type="button" class="btn btn-primary" id="assetUploadBtn" disabled>Upload</button>
               </div>
               <p class="field-hint">JPG, PNG or CSV, up to 10 MB. Uploading a file with an existing name replaces it.</p>
@@ -391,10 +274,10 @@
 
             <!-- Preview -->
             <div id="epanel-preview" class="editor-panel" role="tabpanel" aria-labelledby="etab-preview" hidden>
-              <p class="editor-help">The headless twin of <code>--setLayout</code>: upload a test sheet and see every bubble box drawn on top. It runs the template <strong>as saved</strong>, so save your edits first. Nothing is stored.</p>
+              <p class="editor-help">Headless version of <code>--setLayout</code>: upload a test sheet to see every bubble box drawn on top. It runs the template <strong>as saved</strong>, so save edits first. Nothing is stored.</p>
               <input type="file" id="previewInput" accept="image/*,application/pdf" hidden>
               <div class="preview-form">
-                <button type="button" class="btn btn-secondary" id="previewPickBtn">
+                <button type="button" class="btn" id="previewPickBtn">
                   <svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>
                   <span>Choose a test sheet</span>
                 </button>
@@ -409,7 +292,7 @@
 
             <!-- Details -->
             <div id="epanel-details" class="editor-panel" role="tabpanel" aria-labelledby="etab-details" hidden>
-              <p class="editor-help">How this template appears on the Check screen and in this list.</p>
+              <p class="editor-help">How this template appears on the Check screen and in the template list.</p>
               <div class="details-form">
                 <div class="field">
                   <label class="label" for="metaName">Display name</label>
@@ -431,13 +314,13 @@
 
   <footer class="footer">
     <div class="page footer-inner">
-      <span>Built on <a href="https://github.com/Udayraj123/OMRChecker" target="_blank" rel="noopener noreferrer">OMRChecker</a> (MIT) by Udayraj Deshmukh &amp; contributors.</span>
-      <span class="footer-meta">Self-hosted web wrapper</span>
+      <span>Built on <a href="https://github.com/Udayraj123/OMRChecker" target="_blank" rel="noopener noreferrer">OMRChecker</a> (MIT).</span>
+      <span>Self-hosted web wrapper</span>
     </div>
   </footer>
 
   <noscript>
-    <p class="noscript-note">OMR Checker needs JavaScript to scan sheets. Please enable it and reload.</p>
+    <p class="noscript-note">OMR Checker needs JavaScript. Please enable it and reload the page.</p>
   </noscript>
 
   <!-- New template dialog -->
@@ -474,7 +357,7 @@
       </fieldset>
       <div class="editor-msg" id="newTemplateMsg" role="alert" hidden></div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" id="newTemplateCancel">Cancel</button>
+        <button type="button" class="btn" id="newTemplateCancel">Cancel</button>
         <button type="submit" class="btn btn-primary" id="newTemplateSubmit">Create template</button>
       </div>
     </form>
@@ -486,7 +369,7 @@
       <h3 id="confirmTitle">Are you sure?</h3>
       <p class="modal-copy" id="confirmText"></p>
       <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" id="confirmCancel">Cancel</button>
+        <button type="button" class="btn" id="confirmCancel">Cancel</button>
         <button type="button" class="btn btn-danger" id="confirmOk">Delete</button>
       </div>
     </div>

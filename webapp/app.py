@@ -72,7 +72,7 @@ async def guard_requests(request: Request, call_next):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; "
+        "script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; "
         "frame-ancestors 'none'",
     )
     if request.url.path.startswith("/api/"):

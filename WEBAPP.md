@@ -38,16 +38,12 @@ To test the password gate locally, set `APP_PASSWORD=secret` before starting uvi
 
 The repo contains a [Render Blueprint](https://render.com/docs/blueprint-spec): [`render.yaml`](render.yaml).
 
-1. Create a new empty repository on GitHub (do not fork upstream OMRChecker) and push this project to it:
+This is a Python server, so GitHub itself is only the code host — the GitHub Pages URL (`https://<user>.github.io/<repo>/`) cannot run it, and the public repository page is not the app either. A Render web service has to be created once; after that Render redeploys automatically whenever you push to `main`.
 
-   ```bash
-   git remote set-url origin https://github.com/<you>/<your-repo>.git
-   git push -u origin HEAD
-   ```
-
-2. In the [Render dashboard](https://dashboard.render.com), choose **New → Blueprint**, connect GitHub and select the repository. Render reads `render.yaml`.
-3. When prompted for `APP_PASSWORD`, enter a password (recommended) or leave it blank to keep the app open. You can change it later under the service's **Environment** tab.
-4. Apply the Blueprint and wait for the first build (a few minutes). Open `https://<service-name>.onrender.com` on your phone.
+1. For this repo (`playobayed2006/omr-checker`), the code is already pushed to `main`. Either open the one-click Blueprint link <https://render.com/deploy?repo=https://github.com/playobayed2006/omr-checker> or go to the [Render dashboard](https://dashboard.render.com) → **New → Blueprint**, connect GitHub and select the repository. Render reads `render.yaml`.
+   To deploy a different copy from scratch: create an empty GitHub repo, push this project to it (`git remote set-url origin https://github.com/<you>/<your-repo>.git` then `git push -u origin HEAD`), then use the same Blueprint flow.
+2. When prompted for `APP_PASSWORD`, enter a password (recommended) or leave it blank to keep the app open. You can change it later under the service's **Environment** tab.
+3. Apply the Blueprint and wait for the first build (a few minutes). Open the service URL shown at the top of the Render dashboard (expected: `https://obayed-omr-checker.onrender.com`; check the dashboard if Render adds a suffix). Free instances sleep after 15 minutes idle, so the first visit can take up to a minute to wake up — reload if you see a loading error.
 
 What the Blueprint sets up:
 
@@ -131,7 +127,7 @@ webapp/
   app.py              FastAPI routes, auth guard, security headers, error mapping
   omr_engine.py       Engine wrapper, template store, job store, layout preview
   starters/basic/     Blank starter used by "New template"
-  static/             index.html, styles.css, app.js, favicon, self-hosted fonts
+  static/             index.html, styles.css, app.js, favicon
 templates/            Template folders (demo-mobile, demo-mcq4, your own)
 render.yaml           Render Blueprint
 requirements-web.txt  Engine requirements + headless OpenCV + FastAPI stack
@@ -179,4 +175,4 @@ Errors are JSON: `{"error": "<friendly message>", "logs": "<trimmed engine log>"
 
 ## Licences
 
-OMRChecker is MIT licensed (see `LICENSE`). The bundled webfonts in `webapp/static/fonts/` (Fraunces, Inter, JetBrains Mono) are self-hosted under the SIL Open Font License 1.1; see `webapp/static/fonts/README.md`.
+OMRChecker is MIT licensed (see `LICENSE`). The UI uses system fonts only and loads no third-party assets.

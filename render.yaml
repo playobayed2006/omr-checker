@@ -6,7 +6,9 @@
 # APP_PASSWORD during setup; leave it blank to run without a password.
 services:
   - type: web
-    name: omr-checker
+    # Unique name so the live URL is predictable (https://obayed-omr-checker.onrender.com).
+    # If Render still appends a suffix, copy the URL shown in the dashboard.
+    name: obayed-omr-checker
     runtime: python
     plan: free
     # Closest region for South Asia. Change before the first deploy if needed
