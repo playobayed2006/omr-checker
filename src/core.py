@@ -3,6 +3,9 @@ from collections import defaultdict
 from typing import Any
 
 import cv2
+import matplotlib
+
+matplotlib.use("Agg")  # Headless-safe backend (also for web servers)
 import matplotlib.pyplot as plt
 import numpy as np
 

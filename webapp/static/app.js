@@ -1,0 +1,1536 @@
+/* OMR Checker — front-end controller (vanilla JS, no build step) */
+(() => {
+  "use strict";
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  const MAX_UPLOAD = 25 * 1024 * 1024;
+  const MAX_ASSET = 10 * 1024 * 1024;
+  const LAST_JOB_KEY = "omr.lastJob";
+
+  const FILE_KEYS = {
+    layout: "template.json",
+    config: "config.json",
+    evaluation: "evaluation.json",
+  };
+  const EDITOR_TABS = ["layout", "config", "evaluation", "assets", "preview", "details"];
+
+  const EXAMPLE_EVALUATION = `${JSON.stringify(
+    {
+      source_type: "custom",
+      options: {
+        questions_in_order: ["q1..10"],
+        answers_in_order: ["A", "B", "C", "D", "A", "B", "C", "D", "A", "B"],
+        should_explain_scoring: false,
+      },
+      marking_schemes: {
+        DEFAULT: { correct: "1", incorrect: "0", unmarked: "0" },
+      },
+    },
+    null,
+    2
+  )}\n`;
+
+  const CONFIG_STARTER = '{\n  "outputs": {\n    "show_image_level": 0\n  }\n}\n';
+
+  const state = {
+    view: "check",
+    templates: [],
+    templateId: null,
+    file: null,
+    previewUrl: null,
+    busy: false,
+    result: null,
+    editor: null,
+  };
+
+  // ---------------------------------------------------------------------
+  // Small helpers
+  // ---------------------------------------------------------------------
+  class ApiError extends Error {
+    constructor(message, logs = "", status = 0) {
+      super(message);
+      this.name = "ApiError";
+      this.logs = logs;
+      this.status = status;
+    }
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function icon(name, className = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", `icon ${className}`.trim());
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", `#i-${name}`);
+    svg.append(use);
+    return svg;
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return "";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) {
+      const kb = n / 1024;
+      return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+    }
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatScore(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value ?? "");
+    if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+    return n.toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  function prefersReducedMotion() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function isPdfFile(file) {
+    return Boolean(file) && (file.type === "application/pdf" || /\.pdf$/i.test(file.name || ""));
+  }
+
+  function isSupportedImage(file) {
+    const name = file.name || "";
+    const type = file.type || "";
+    return /\.(jpe?g|png)$/i.test(name) || type === "image/jpeg" || type === "image/png";
+  }
+
+  async function api(path, options = {}) {
+    const opts = { credentials: "same-origin", ...options };
+    if (opts.json !== undefined) {
+      opts.headers = { ...(opts.headers || {}), "Content-Type": "application/json" };
+      opts.body = JSON.stringify(opts.json);
+      delete opts.json;
+    }
+    let res;
+    try {
+      res = await fetch(path, opts);
+    } catch (_err) {
+      throw new ApiError("Could not reach the server. Check your connection and try again.");
+    }
+    const contentType = res.headers.get("content-type") || "";
+    let data = null;
+    if (contentType.includes("application/json")) {
+      try {
+        data = await res.json();
+      } catch (_err) {
+        data = null;
+      }
+    }
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new ApiError("Password required. Reload the page and enter the app password.", "", 401);
+      }
+      const message =
+        data && typeof data.error === "string" && data.error
+          ? data.error
+          : `Request failed (${res.status}). Please try again.`;
+      const logs = data && typeof data.logs === "string" ? data.logs : "";
+      throw new ApiError(message, logs, res.status);
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------------------
+  // Toast + confirm dialog + inline messages
+  // ---------------------------------------------------------------------
+  let toastTimer = null;
+  function toast(message, kind = "ok") {
+    const node = $("#toast");
+    node.textContent = message;
+    node.classList.toggle("is-error", kind === "error");
+    node.classList.add("is-visible");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => node.classList.remove("is-visible"), 2800);
+  }
+
+  function confirmAction({ title, text, okLabel = "Delete", danger = true }) {
+    return new Promise((resolve) => {
+      const dialog = $("#confirmDialog");
+      const ok = $("#confirmOk");
+      const cancel = $("#confirmCancel");
+      $("#confirmTitle").textContent = title;
+      $("#confirmText").textContent = text;
+      ok.textContent = okLabel;
+      ok.className = `btn ${danger ? "btn-danger" : "btn-primary"}`;
+      const cleanup = () => {
+        ok.removeEventListener("click", onOk);
+        cancel.removeEventListener("click", onCancel);
+        dialog.removeEventListener("cancel", onCancel);
+        dialog.removeEventListener("click", onBackdrop);
+      };
+      const finish = (value) => {
+        cleanup();
+        if (dialog.open) dialog.close();
+        resolve(value);
+      };
+      const onOk = () => finish(true);
+      const onCancel = (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        finish(false);
+      };
+      const onBackdrop = (event) => {
+        if (event.target === dialog) finish(false);
+      };
+      ok.addEventListener("click", onOk);
+      cancel.addEventListener("click", onCancel);
+      dialog.addEventListener("cancel", onCancel);
+      dialog.addEventListener("click", onBackdrop);
+      dialog.showModal();
+      ok.focus();
+    });
+  }
+
+  function setMsg(container, payload) {
+    if (!container) return;
+    container.replaceChildren();
+    if (!payload || !payload.text) {
+      container.hidden = true;
+      return;
+    }
+    const alert = el("div", "alert");
+    alert.append(icon("alert"));
+    const body = el("div", "alert-body");
+    body.append(el("p", "alert-text", payload.text));
+    if (payload.logs && String(payload.logs).trim()) {
+      const details = el("details", "logs");
+      details.append(el("summary", null, "Technical details"));
+      details.append(el("pre", null, String(payload.logs).trim()));
+      body.append(details);
+    }
+    alert.append(body);
+    container.append(alert);
+    container.hidden = false;
+  }
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  // ---------------------------------------------------------------------
+  // View switching (Check / Templates)
+  // ---------------------------------------------------------------------
+  function switchView(view, { updateHash = true, focusTab = false } = {}) {
+    const target = view === "templates" ? "templates" : "check";
+    state.view = target;
+    const tabs = $$(".tab");
+    for (const tab of tabs) {
+      const active = tab.dataset.view === target;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    const checkView = byId("view-check");
+    const templatesView = byId("view-templates");
+    checkView.hidden = target !== "check";
+    templatesView.hidden = target !== "templates";
+    if (updateHash) {
+      const hash = target === "templates" ? "#templates" : "#check";
+      if (location.hash !== hash) history.replaceState(null, "", hash);
+    }
+    if (focusTab) tabs.find((tab) => tab.dataset.view === target)?.focus();
+    window.scrollTo(0, 0);
+  }
+
+  function bindViewEvents() {
+    for (const tab of $$(".tab")) {
+      tab.addEventListener("click", () => switchView(tab.dataset.view));
+    }
+    $(".tabs").addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      const tabs = $$(".tab");
+      const current = tabs.findIndex((tab) => tab.classList.contains("is-active"));
+      let next = current;
+      if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+      if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+      if (event.key === "Home") next = 0;
+      if (event.key === "End") next = tabs.length - 1;
+      event.preventDefault();
+      switchView(tabs[next].dataset.view, { focusTab: true });
+    });
+    byId("brandLink").addEventListener("click", (event) => {
+      event.preventDefault();
+      switchView("check");
+    });
+    byId("manageTemplatesLink").addEventListener("click", () => switchView("templates"));
+    window.addEventListener("hashchange", () => {
+      const target = location.hash === "#templates" ? "templates" : "check";
+      if (state.view !== target) switchView(target, { updateHash: false });
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Templates: list + select
+  // ---------------------------------------------------------------------
+  function getSelectedTemplate() {
+    return state.templates.find((t) => t.id === state.templateId) || null;
+  }
+
+  async function loadTemplates() {
+    try {
+      const data = await api("/api/templates");
+      state.templates = Array.isArray(data?.templates) ? data.templates : [];
+    } catch (err) {
+      toast(err.message || "Could not load templates.", "error");
+      return false;
+    }
+    renderTemplateSelect();
+    renderTemplateList();
+    renderNewCopyOptions();
+    return true;
+  }
+
+  function refreshTemplates() {
+    return loadTemplates();
+  }
+
+  function renderTemplateSelect() {
+    const select = byId("templateSelect");
+    const previous = state.templateId;
+    select.replaceChildren();
+    for (const template of state.templates) {
+      const option = document.createElement("option");
+      option.value = template.id;
+      option.textContent = template.name;
+      select.append(option);
+    }
+    const stillExists = state.templates.some((t) => t.id === previous);
+    if (stillExists) {
+      state.templateId = previous;
+    } else {
+      const demo =
+        state.templates.find((t) => t.id === "demo-mobile") ||
+        state.templates.find((t) => t.is_demo);
+      state.templateId = (demo || state.templates[0] || {}).id || null;
+    }
+    select.value = state.templateId || "";
+    select.disabled = state.templates.length === 0 || state.busy;
+
+    const count = byId("templateCount");
+    count.hidden = state.templates.length === 0;
+    count.textContent = String(state.templates.length);
+    byId("templateListEmpty").hidden = state.templates.length > 0;
+
+    updateTemplateHints();
+    syncCheckButton();
+  }
+
+  function updateTemplateHints() {
+    const template = getSelectedTemplate();
+    const badge = byId("templateBadge");
+    const hint = byId("templateHint");
+    const demo = byId("demoBtn");
+    if (!template) {
+      badge.hidden = true;
+      hint.hidden = true;
+      demo.hidden = true;
+      return;
+    }
+    badge.hidden = !template.has_evaluation;
+    hint.textContent =
+      template.description ||
+      (template.has_evaluation
+        ? "Answer sheets are scored against its key."
+        : "Reads responses only, no scoring.");
+    hint.hidden = false;
+    demo.hidden = !template.is_demo;
+  }
+
+  function renderTemplateList() {
+    const list = byId("templateList");
+    list.replaceChildren();
+    for (const template of state.templates) {
+      list.append(renderTemplateCard(template));
+    }
+  }
+
+  function renderTemplateCard(template) {
+    const card = el("article", "tcard");
+    card.addEventListener("click", (event) => {
+      if (!event.target.closest("button, a")) openEditor(template.id);
+    });
+
+    const top = el("div", "tcard-top");
+    const glyph = el("span", "tcard-glyph");
+    glyph.append(icon("grid"));
+    const badges = el("div", "badge-row");
+    if (template.is_demo) badges.append(el("span", "badge badge-accent", "Demo"));
+    if (template.has_evaluation) badges.append(el("span", "badge badge-good", "Answer key"));
+    const assetCount = Array.isArray(template.assets) ? template.assets.length : 0;
+    badges.append(el("span", "badge", `${assetCount} asset${assetCount === 1 ? "" : "s"}`));
+    top.append(glyph, badges);
+    card.append(top);
+
+    const nameButton = el("button", "tcard-name", template.name);
+    nameButton.type = "button";
+    nameButton.addEventListener("click", () => openEditor(template.id));
+    card.append(nameButton);
+
+    card.append(
+      el(
+        "p",
+        `tcard-desc${template.description ? "" : " is-empty"}`,
+        template.description || "No description yet."
+      )
+    );
+
+    const foot = el("div", "tcard-foot");
+    const openButton = el("button", "text-link tcard-open");
+    openButton.type = "button";
+    openButton.append(el("span", null, "Open editor"));
+    openButton.append(icon("arrow-right"));
+    openButton.addEventListener("click", () => openEditor(template.id));
+
+    const tools = el("div", "tcard-tools");
+    const duplicate = el("button", "icon-btn");
+    duplicate.type = "button";
+    duplicate.title = "Duplicate";
+    duplicate.setAttribute("aria-label", `Duplicate ${template.name}`);
+    duplicate.append(icon("copy"));
+    duplicate.addEventListener("click", () => duplicateTemplate(template));
+
+    const remove = el("button", "icon-btn icon-btn-danger");
+    remove.type = "button";
+    remove.title = state.templates.length <= 1 ? "Keep at least one template" : "Delete";
+    remove.setAttribute("aria-label", `Delete ${template.name}`);
+    remove.disabled = state.templates.length <= 1;
+    remove.append(icon("trash"));
+    remove.addEventListener("click", () => deleteTemplateById(template.id, template.name));
+
+    tools.append(duplicate, remove);
+    foot.append(openButton, tools);
+    card.append(foot);
+    return card;
+  }
+
+  async function duplicateTemplate(template) {
+    const name = `${template.name.slice(0, 54).trim()} copy`;
+    try {
+      const detail = await api(`/api/templates/${encodeURIComponent(template.id)}/duplicate`, {
+        method: "POST",
+        json: { name },
+      });
+      toast("Template duplicated");
+      await refreshTemplates();
+      await openEditor(detail.id, "details");
+    } catch (err) {
+      toast(err.message || "Could not duplicate the template.", "error");
+    }
+  }
+
+  async function deleteTemplateById(templateId, name, { fromEditor = false } = {}) {
+    const ok = await confirmAction({
+      title: `Delete "${name}"?`,
+      text: "Its JSON files and assets are removed from the server. This can't be undone.",
+      okLabel: "Delete template",
+    });
+    if (!ok) return false;
+    try {
+      await api(`/api/templates/${encodeURIComponent(templateId)}`, { method: "DELETE" });
+      toast("Template deleted");
+      if (fromEditor) {
+        state.editor = null;
+        byId("templateEditor").hidden = true;
+        byId("templateListView").hidden = false;
+      }
+      await refreshTemplates();
+      window.scrollTo(0, 0);
+      return true;
+    } catch (err) {
+      toast(err.message || "Could not delete the template.", "error");
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // New template dialog
+  // ---------------------------------------------------------------------
+  function renderNewCopyOptions() {
+    const select = byId("newCopyFrom");
+    const previous = select.value;
+    select.replaceChildren();
+    for (const template of state.templates) {
+      const option = document.createElement("option");
+      option.value = template.id;
+      option.textContent = template.name;
+      select.append(option);
+    }
+    if (state.templates.some((t) => t.id === previous)) select.value = previous;
+  }
+
+  function openNewTemplateDialog() {
+    const dialog = byId("newTemplateDialog");
+    byId("newTemplateForm").reset();
+    renderNewCopyOptions();
+    byId("copySelectWrap").hidden = true;
+    setMsg(byId("newTemplateMsg"), null);
+    const copyRadio = $('input[name="newSource"][value="copy"]');
+    copyRadio.disabled = state.templates.length === 0;
+    dialog.showModal();
+    window.setTimeout(() => byId("newName").focus(), 30);
+  }
+
+  function bindNewTemplateDialog() {
+    byId("newTemplateBtn").addEventListener("click", openNewTemplateDialog);
+    byId("emptyNewTemplateBtn").addEventListener("click", openNewTemplateDialog);
+    byId("newTemplateClose").addEventListener("click", () => byId("newTemplateDialog").close());
+    byId("newTemplateCancel").addEventListener("click", () => byId("newTemplateDialog").close());
+    for (const radio of $$('input[name="newSource"]')) {
+      radio.addEventListener("change", () => {
+        byId("copySelectWrap").hidden = $('input[name="newSource"]:checked')?.value !== "copy";
+      });
+    }
+    byId("newTemplateForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const msg = byId("newTemplateMsg");
+      const name = byId("newName").value.trim();
+      const description = byId("newDescription").value.trim();
+      const source = $('input[name="newSource"]:checked')?.value || "blank";
+      if (!name) {
+        setMsg(msg, { text: "Give the new template a name." });
+        byId("newName").focus();
+        return;
+      }
+      const payload = { name };
+      if (description) payload.description = description;
+      if (source === "copy") {
+        const from = byId("newCopyFrom").value;
+        if (!from) {
+          setMsg(msg, { text: "Pick which template to copy." });
+          return;
+        }
+        payload.from_template = from;
+      }
+      const submit = byId("newTemplateSubmit");
+      const original = submit.textContent;
+      submit.disabled = true;
+      submit.textContent = "Creating…";
+      try {
+        const detail = await api("/api/templates", { method: "POST", json: payload });
+        byId("newTemplateDialog").close();
+        toast("Template created");
+        await refreshTemplates();
+        await openEditor(detail.id, "layout");
+      } catch (err) {
+        setMsg(msg, { text: err.message || "Could not create the template.", logs: err.logs });
+      } finally {
+        submit.disabled = false;
+        submit.textContent = original;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Template editor
+  // ---------------------------------------------------------------------
+  function editorTextarea(key) {
+    return byId(`edit-${key}`);
+  }
+
+  function editorMetaDirty() {
+    const ed = state.editor;
+    if (!ed) return false;
+    return (
+      byId("metaName").value.trim() !== ed.detail.name ||
+      byId("metaDescription").value.trim() !== (ed.detail.description || "")
+    );
+  }
+
+  function anyEditorDirty() {
+    const ed = state.editor;
+    if (!ed) return false;
+    if (["layout", "config", "evaluation"].some((key) => editorTextarea(key).value !== ed.saved[key])) {
+      return true;
+    }
+    return editorMetaDirty();
+  }
+
+  function updateDirtyUI() {
+    const ed = state.editor;
+    if (!ed) return;
+    for (const key of ["layout", "config", "evaluation"]) {
+      byId(`etab-${key}`).classList.toggle("is-dirty", editorTextarea(key).value !== ed.saved[key]);
+    }
+    byId("etab-details").classList.toggle("is-dirty", editorMetaDirty());
+  }
+
+  function setEditorTab(name) {
+    const ed = state.editor;
+    if (!ed) return;
+    const tab = EDITOR_TABS.includes(name) ? name : "layout";
+    ed.activeTab = tab;
+    for (const button of $$(".etab")) {
+      const active = button.dataset.etab === tab;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
+    for (const panel of $$(".editor-panel")) {
+      panel.hidden = panel.id !== `epanel-${tab}`;
+    }
+  }
+
+  function renderEditorHeader() {
+    const ed = state.editor;
+    if (!ed) return;
+    byId("editorTitle").textContent = ed.detail.name;
+    byId("editorSub").textContent = `templates/${ed.detail.id}`;
+  }
+
+  function resetAssetPicker() {
+    const ed = state.editor;
+    if (ed) ed.assetFile = null;
+    byId("assetInput").value = "";
+    byId("assetChosen").textContent = "";
+    byId("assetUploadBtn").disabled = true;
+  }
+
+  function resetPreviewPicker() {
+    const ed = state.editor;
+    if (ed) ed.previewFile = null;
+    byId("previewInput").value = "";
+    byId("previewFileName").textContent = "";
+    byId("previewRunBtn").disabled = true;
+    byId("previewFrame").hidden = true;
+    byId("previewImg").removeAttribute("src");
+  }
+
+  function populateEditor() {
+    const ed = state.editor;
+    if (!ed) return;
+    const detail = ed.detail;
+    renderEditorHeader();
+    for (const key of ["layout", "config", "evaluation"]) {
+      editorTextarea(key).value = ed.saved[key];
+      setMsg(byId(`msg-${key}`), null);
+    }
+    byId("metaName").value = detail.name;
+    byId("metaDescription").value = detail.description || "";
+    setMsg(byId("metaMsg"), null);
+    setMsg(byId("assetMsg"), null);
+    setMsg(byId("previewMsg"), null);
+    resetAssetPicker();
+    resetPreviewPicker();
+    renderAssets();
+    setEditorTab(ed.activeTab || "layout");
+    updateDirtyUI();
+  }
+
+  async function openEditor(templateId, tab = "layout") {
+    try {
+      const detail = await api(`/api/templates/${encodeURIComponent(templateId)}`);
+      const files = detail.files || {};
+      state.editor = {
+        detail,
+        saved: {
+          layout: files["template.json"] ?? "",
+          config: files["config.json"] ?? CONFIG_STARTER,
+          evaluation: files["evaluation.json"] ?? "",
+        },
+        activeTab: tab,
+        assetFile: null,
+        previewFile: null,
+        previewBusy: false,
+      };
+      byId("templateListView").hidden = true;
+      byId("templateEditor").hidden = false;
+      populateEditor();
+      window.scrollTo(0, 0);
+    } catch (err) {
+      toast(err.message || "Could not open the template.", "error");
+      await refreshTemplates();
+    }
+  }
+
+  async function requestCloseEditor() {
+    if (anyEditorDirty()) {
+      const ok = await confirmAction({
+        title: "Discard unsaved changes?",
+        text: "Your edits to the layout, config, answer key or details haven't been saved yet.",
+        okLabel: "Discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    state.editor = null;
+    byId("templateEditor").hidden = true;
+    byId("templateListView").hidden = false;
+    window.scrollTo(0, 0);
+  }
+
+  async function saveEditorFile(key) {
+    const ed = state.editor;
+    if (!ed) return;
+    const filename = FILE_KEYS[key];
+    const textarea = editorTextarea(key);
+    const content = textarea.value;
+    const msg = byId(`msg-${key}`);
+    if (key === "evaluation" && !content.trim()) {
+      setMsg(msg, { text: "There is no answer key yet. Paste one above or press Fill example, then save." });
+      return;
+    }
+    const button = $(`[data-save="${key}"]`);
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "Saving…";
+    try {
+      const detail = await api(
+        `/api/templates/${encodeURIComponent(ed.detail.id)}/files/${filename}`,
+        { method: "PUT", json: { content } }
+      );
+      if (state.editor !== ed) return;
+      ed.detail = detail;
+      ed.saved[key] = content;
+      setMsg(msg, null);
+      updateDirtyUI();
+      renderEditorHeader();
+      await refreshTemplates();
+      toast(`${filename} saved`);
+    } catch (err) {
+      if (state.editor === ed) {
+        setMsg(msg, { text: err.message || "Could not save this file.", logs: err.logs });
+      }
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  function formatEditorJson(key) {
+    const ed = state.editor;
+    if (!ed) return;
+    const textarea = editorTextarea(key);
+    const msg = byId(`msg-${key}`);
+    try {
+      const parsed = JSON.parse(textarea.value);
+      textarea.value = `${JSON.stringify(parsed, null, 2)}\n`;
+      setMsg(msg, null);
+      updateDirtyUI();
+    } catch (err) {
+      setMsg(msg, { text: `Cannot format: ${err.message}` });
+    }
+  }
+
+  function handleCodeTab(event) {
+    if (event.key !== "Tab" || event.shiftKey) return;
+    const textarea = event.target;
+    event.preventDefault();
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    textarea.value = `${textarea.value.slice(0, start)}  ${textarea.value.slice(end)}`;
+    textarea.selectionStart = textarea.selectionEnd = start + 2;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // Editor: assets
+  function renderAssets() {
+    const ed = state.editor;
+    if (!ed) return;
+    const list = byId("assetList");
+    list.replaceChildren();
+    const assets = Array.isArray(ed.detail.assets) ? ed.detail.assets : [];
+    if (!assets.length) {
+      list.append(
+        el(
+          "li",
+          "asset-empty",
+          "No assets yet. Upload a marker image or answer-key CSV here if your template refers to one."
+        )
+      );
+      return;
+    }
+    for (const asset of assets) {
+      const item = el("li", "asset-row");
+      const url = `/api/templates/${encodeURIComponent(ed.detail.id)}/assets/${encodeURIComponent(asset.name)}`;
+      const isImage = /\.(jpe?g|png)$/i.test(asset.name);
+      const isCsv = /\.csv$/i.test(asset.name);
+      if (isImage) {
+        const img = el("img", "asset-thumb");
+        img.src = url;
+        img.alt = "";
+        img.loading = "lazy";
+        img.decoding = "async";
+        item.append(img);
+      } else {
+        const holder = el("span", "asset-thumb asset-icon");
+        holder.append(icon(isCsv ? "table" : "file"));
+        item.append(holder);
+      }
+      const info = el("div", "asset-info");
+      info.append(el("span", "asset-name", asset.name));
+      info.append(
+        el("span", "asset-size", `${formatBytes(asset.size)}${isImage ? " · image" : isCsv ? " · CSV" : ""}`)
+      );
+      item.append(info);
+
+      const open = el("a", "icon-btn");
+      open.href = url;
+      open.target = "_blank";
+      open.rel = "noopener";
+      open.title = "Open";
+      open.setAttribute("aria-label", `Open ${asset.name}`);
+      open.append(icon("external"));
+
+      const remove = el("button", "icon-btn icon-btn-danger");
+      remove.type = "button";
+      remove.title = "Delete asset";
+      remove.setAttribute("aria-label", `Delete ${asset.name}`);
+      remove.append(icon("trash"));
+      remove.addEventListener("click", () => deleteAsset(asset.name));
+
+      item.append(open, remove);
+      list.append(item);
+    }
+  }
+
+  async function uploadAsset() {
+    const ed = state.editor;
+    if (!ed || !ed.assetFile) return;
+    const file = ed.assetFile;
+    const msg = byId("assetMsg");
+    const button = byId("assetUploadBtn");
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "Uploading…";
+    const form = new FormData();
+    form.append("file", file, file.name);
+    try {
+      const detail = await api(`/api/templates/${encodeURIComponent(ed.detail.id)}/assets`, {
+        method: "POST",
+        body: form,
+      });
+      if (state.editor !== ed) return;
+      ed.detail = detail;
+      setMsg(msg, null);
+      resetAssetPicker();
+      renderAssets();
+      await refreshTemplates();
+      toast(`${file.name} uploaded`);
+    } catch (err) {
+      if (state.editor === ed) {
+        setMsg(msg, { text: err.message || "Could not upload this asset.", logs: err.logs });
+      }
+    } finally {
+      button.textContent = original;
+      button.disabled = !ed.assetFile;
+    }
+  }
+
+  async function deleteAsset(name) {
+    const ed = state.editor;
+    if (!ed) return;
+    const ok = await confirmAction({
+      title: `Delete ${name}?`,
+      text: "Any template that refers to this file won't run until you upload it again.",
+      okLabel: "Delete asset",
+    });
+    if (!ok) return;
+    try {
+      const detail = await api(
+        `/api/templates/${encodeURIComponent(ed.detail.id)}/assets/${encodeURIComponent(name)}`,
+        { method: "DELETE" }
+      );
+      if (state.editor !== ed) return;
+      ed.detail = detail;
+      renderAssets();
+      await refreshTemplates();
+      toast(`${name} deleted`);
+    } catch (err) {
+      if (state.editor === ed) {
+        setMsg(byId("assetMsg"), { text: err.message || "Could not delete this asset.", logs: err.logs });
+      }
+    }
+  }
+
+  // Editor: layout preview
+  async function runPreview() {
+    const ed = state.editor;
+    if (!ed || !ed.previewFile || ed.previewBusy) return;
+    const msg = byId("previewMsg");
+    const button = byId("previewRunBtn");
+    ed.previewBusy = true;
+    button.disabled = true;
+    button.classList.add("is-busy");
+    button.textContent = "Rendering preview…";
+    const form = new FormData();
+    form.append("file", ed.previewFile, ed.previewFile.name);
+    try {
+      const data = await api(
+        `/api/templates/${encodeURIComponent(ed.detail.id)}/layout-preview`,
+        { method: "POST", body: form }
+      );
+      if (state.editor !== ed) return;
+      setMsg(msg, null);
+      byId("previewImg").src = data.image;
+      byId("previewFrame").hidden = false;
+    } catch (err) {
+      if (state.editor === ed) {
+        setMsg(msg, { text: err.message || "Could not render the preview.", logs: err.logs });
+        byId("previewFrame").hidden = true;
+      }
+    } finally {
+      ed.previewBusy = false;
+      button.classList.remove("is-busy");
+      button.textContent = "Render layout preview";
+      button.disabled = !ed.previewFile;
+    }
+  }
+
+  // Editor: details
+  async function saveDetails() {
+    const ed = state.editor;
+    if (!ed) return;
+    const name = byId("metaName").value.trim();
+    const description = byId("metaDescription").value.trim();
+    const msg = byId("metaMsg");
+    if (!name) {
+      setMsg(msg, { text: "Give the template a name." });
+      byId("metaName").focus();
+      return;
+    }
+    const button = byId("metaSaveBtn");
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "Saving…";
+    try {
+      const detail = await api(`/api/templates/${encodeURIComponent(ed.detail.id)}/meta`, {
+        method: "PUT",
+        json: { name, description },
+      });
+      if (state.editor !== ed) return;
+      ed.detail = detail;
+      byId("metaName").value = detail.name;
+      byId("metaDescription").value = detail.description || "";
+      setMsg(msg, null);
+      renderEditorHeader();
+      updateDirtyUI();
+      await refreshTemplates();
+      toast("Details saved");
+    } catch (err) {
+      if (state.editor === ed) {
+        setMsg(msg, { text: err.message || "Could not save details.", logs: err.logs });
+      }
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  function bindEditorEvents() {
+    byId("editorBackBtn").addEventListener("click", requestCloseEditor);
+    byId("editorDeleteBtn").addEventListener("click", () => {
+      const ed = state.editor;
+      if (!ed) return;
+      deleteTemplateById(ed.detail.id, ed.detail.name, { fromEditor: true });
+    });
+
+    for (const tab of $$(".etab")) {
+      tab.addEventListener("click", () => setEditorTab(tab.dataset.etab));
+    }
+    $(".editor-tabs").addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      const ed = state.editor;
+      if (!ed) return;
+      const current = EDITOR_TABS.indexOf(ed.activeTab);
+      let next = current;
+      if (event.key === "ArrowLeft") next = (current - 1 + EDITOR_TABS.length) % EDITOR_TABS.length;
+      if (event.key === "ArrowRight") next = (current + 1) % EDITOR_TABS.length;
+      if (event.key === "Home") next = 0;
+      if (event.key === "End") next = EDITOR_TABS.length - 1;
+      event.preventDefault();
+      setEditorTab(EDITOR_TABS[next]);
+      byId(`etab-${EDITOR_TABS[next]}`).focus();
+    });
+
+    for (const key of ["layout", "config", "evaluation"]) {
+      const textarea = editorTextarea(key);
+      textarea.addEventListener("input", updateDirtyUI);
+      textarea.addEventListener("keydown", handleCodeTab);
+    }
+    for (const button of $$("[data-format]")) {
+      button.addEventListener("click", () => formatEditorJson(button.dataset.format));
+    }
+    for (const button of $$("[data-save]")) {
+      button.addEventListener("click", () => saveEditorFile(button.dataset.save));
+    }
+
+    byId("fillExampleBtn").addEventListener("click", async () => {
+      const ed = state.editor;
+      if (!ed) return;
+      const textarea = editorTextarea("evaluation");
+      if (textarea.value.trim()) {
+        const ok = await confirmAction({
+          title: "Replace the answer key text?",
+          text: "The editor's current text will be replaced with the example. Nothing is saved until you press Save answer key.",
+          okLabel: "Replace",
+          danger: false,
+        });
+        if (!ok) return;
+      }
+      textarea.value = EXAMPLE_EVALUATION;
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      setMsg(byId("msg-evaluation"), null);
+      textarea.focus();
+    });
+
+    // Assets
+    byId("assetPickBtn").addEventListener("click", () => byId("assetInput").click());
+    byId("assetInput").addEventListener("change", (event) => {
+      const ed = state.editor;
+      if (!ed) return;
+      const input = event.target;
+      const file = input.files && input.files[0] ? input.files[0] : null;
+      const msg = byId("assetMsg");
+      ed.assetFile = null;
+      byId("assetChosen").textContent = "";
+      byId("assetUploadBtn").disabled = true;
+      if (!file) return;
+      if (!/\.(jpe?g|png|csv)$/i.test(file.name || "")) {
+        setMsg(msg, { text: "Assets must be JPG, PNG or CSV files." });
+        input.value = "";
+        return;
+      }
+      if (file.size > MAX_ASSET) {
+        setMsg(msg, { text: "That asset is over 10 MB. Keep marker images and CSVs under 10 MB." });
+        input.value = "";
+        return;
+      }
+      setMsg(msg, null);
+      ed.assetFile = file;
+      byId("assetChosen").textContent = `${file.name} · ${formatBytes(file.size)}`;
+      byId("assetUploadBtn").disabled = false;
+    });
+    byId("assetUploadBtn").addEventListener("click", uploadAsset);
+
+    // Preview
+    byId("previewPickBtn").addEventListener("click", () => byId("previewInput").click());
+    byId("previewInput").addEventListener("change", (event) => {
+      const ed = state.editor;
+      if (!ed) return;
+      const input = event.target;
+      const file = input.files && input.files[0] ? input.files[0] : null;
+      const msg = byId("previewMsg");
+      ed.previewFile = null;
+      byId("previewFileName").textContent = "";
+      byId("previewRunBtn").disabled = true;
+      if (!file) return;
+      if (!isPdfFile(file) && !isSupportedImage(file)) {
+        setMsg(msg, { text: "Use a JPG, PNG or PDF for the preview." });
+        input.value = "";
+        return;
+      }
+      if (file.size > MAX_UPLOAD) {
+        setMsg(msg, { text: "That file is over 25 MB. Keep test sheets under 25 MB." });
+        input.value = "";
+        return;
+      }
+      setMsg(msg, null);
+      ed.previewFile = file;
+      byId("previewFileName").textContent = `${file.name} · ${formatBytes(file.size)}`;
+      byId("previewRunBtn").disabled = false;
+      byId("previewFrame").hidden = true;
+    });
+    byId("previewRunBtn").addEventListener("click", runPreview);
+
+    // Details
+    byId("metaName").addEventListener("input", updateDirtyUI);
+    byId("metaDescription").addEventListener("input", updateDirtyUI);
+    byId("metaSaveBtn").addEventListener("click", saveDetails);
+  }
+
+  // Warn before leaving the page with unsaved template edits
+  window.addEventListener("beforeunload", (event) => {
+    if (anyEditorDirty()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Check flow
+  // ---------------------------------------------------------------------
+  function syncCheckButton() {
+    const button = byId("checkBtn");
+    if (!state.busy) button.disabled = !state.file || state.templates.length === 0;
+    byId("templateSelect").disabled = state.busy || state.templates.length === 0;
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    const button = byId("checkBtn");
+    button.classList.toggle("is-busy", busy);
+    button.setAttribute("aria-busy", String(busy));
+    byId("checkBtnLabel").textContent = busy ? "Checking sheet…" : "Check sheet";
+    byId("busyNote").hidden = !busy;
+    if (busy) button.disabled = true;
+    syncCheckButton();
+  }
+
+  function clearCheckError() {
+    setMsg(byId("checkError"), null);
+  }
+
+  function showCheckError(err) {
+    const box = byId("checkError");
+    setMsg(box, { text: err.message || "Something went wrong.", logs: err.logs || "" });
+    window.requestAnimationFrame(() => {
+      box.scrollIntoView({
+        block: "nearest",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    });
+  }
+
+  function renderSelectedFile() {
+    const file = state.file;
+    const drop = byId("dropZone");
+    if (!file) {
+      drop.classList.remove("has-file");
+      byId("dropEmpty").hidden = false;
+      byId("dropFilled").hidden = true;
+      const img = byId("dropImg");
+      img.hidden = true;
+      img.removeAttribute("src");
+      img.alt = "";
+      byId("dropFile").hidden = true;
+      byId("removeFileBtn").hidden = true;
+      byId("fileMeta").textContent = "";
+      byId("pdfPagesField").hidden = true;
+      syncCheckButton();
+      return;
+    }
+    const pdf = isPdfFile(file);
+    drop.classList.add("has-file");
+    byId("dropEmpty").hidden = true;
+    byId("dropFilled").hidden = false;
+    byId("removeFileBtn").hidden = false;
+    byId("pdfPagesField").hidden = !pdf;
+    byId("fileMeta").textContent = formatBytes(file.size);
+    if (pdf) {
+      const img = byId("dropImg");
+      img.hidden = true;
+      img.removeAttribute("src");
+      byId("dropFile").hidden = false;
+      byId("dropFileName").textContent = file.name || "Document.pdf";
+    } else {
+      byId("dropFile").hidden = true;
+      const img = byId("dropImg");
+      img.src = state.previewUrl || "";
+      img.alt = "Chosen sheet photo";
+      img.hidden = false;
+    }
+    syncCheckButton();
+  }
+
+  function clearFile() {
+    if (state.previewUrl) {
+      URL.revokeObjectURL(state.previewUrl);
+      state.previewUrl = null;
+    }
+    state.file = null;
+    const camera = byId("cameraInput");
+    const picker = byId("fileInput");
+    camera.value = "";
+    picker.value = "";
+    renderSelectedFile();
+  }
+
+  function setFile(file) {
+    if (!file) return;
+    const name = file.name || "sheet";
+    const pdf = isPdfFile(file);
+    const image = isSupportedImage(file);
+    if (!pdf && !image) {
+      const heic = /\.(heic|heif)$/i.test(name) || /hei[cf]/i.test(file.type || "");
+      showCheckError(
+        new ApiError(
+          heic
+            ? "HEIC photos aren't supported yet. On iPhone, set Camera → Formats → Most Compatible, or export the photo as JPG and try again."
+            : "That file type isn't supported. Upload a JPG, PNG or PDF."
+        )
+      );
+      return;
+    }
+    if (file.size === 0) {
+      showCheckError(new ApiError("That file is empty. Pick another photo or PDF."));
+      return;
+    }
+    if (file.size > MAX_UPLOAD) {
+      showCheckError(new ApiError("That file is over 25 MB. Keep photos and PDFs under 25 MB."));
+      return;
+    }
+    clearCheckError();
+    if (state.previewUrl) {
+      URL.revokeObjectURL(state.previewUrl);
+      state.previewUrl = null;
+    }
+    state.file = file;
+    if (!pdf) state.previewUrl = URL.createObjectURL(file);
+    renderSelectedFile();
+  }
+
+  async function loadDemoSheet() {
+    const template = getSelectedTemplate();
+    if (!template) return;
+    const link = byId("demoBtn");
+    const label = byId("demoLabel");
+    const original = label.textContent;
+    link.disabled = true;
+    label.textContent = "Loading sample…";
+    try {
+      const res = await fetch(`/api/demo-sheet/${encodeURIComponent(template.id)}`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) {
+        let message = "Could not load the demo sheet.";
+        try {
+          const data = await res.json();
+          if (data && typeof data.error === "string") message = data.error;
+        } catch (_err) {
+          /* keep default */
+        }
+        throw new ApiError(message);
+      }
+      const blob = await res.blob();
+      const file = new File([blob], `${template.id}-sample.jpg`, { type: "image/jpeg" });
+      setFile(file);
+      toast("Sample sheet loaded. Press Check sheet.");
+    } catch (err) {
+      showCheckError(err);
+    } finally {
+      link.disabled = false;
+      label.textContent = original;
+    }
+  }
+
+  function bindCheckEvents() {
+    byId("templateSelect").addEventListener("change", (event) => {
+      state.templateId = event.target.value || null;
+      updateTemplateHints();
+    });
+
+    byId("takePhotoBtn").addEventListener("click", () => byId("cameraInput").click());
+    byId("chooseFileBtn").addEventListener("click", () => byId("fileInput").click());
+    byId("cameraInput").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (file) setFile(file);
+    });
+    byId("fileInput").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (file) setFile(file);
+    });
+    byId("removeFileBtn").addEventListener("click", (event) => {
+      event.stopPropagation();
+      clearFile();
+    });
+    byId("demoBtn").addEventListener("click", loadDemoSheet);
+
+    const drop = byId("dropZone");
+    drop.addEventListener("click", () => {
+      if (!state.file && !state.busy) byId("fileInput").click();
+    });
+    drop.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      drop.classList.add("is-dragover");
+    });
+    drop.addEventListener("dragleave", (event) => {
+      if (!drop.contains(event.relatedTarget)) drop.classList.remove("is-dragover");
+    });
+    drop.addEventListener("drop", (event) => {
+      event.preventDefault();
+      drop.classList.remove("is-dragover");
+      const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) setFile(file);
+    });
+
+    byId("checkForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (state.busy) return;
+      const template = getSelectedTemplate();
+      if (!template) {
+        showCheckError(new ApiError("Choose a template first, or create one under Templates."));
+        return;
+      }
+      if (!state.file) {
+        showCheckError(new ApiError("Add a photo or PDF of the sheet first."));
+        const dropZone = byId("dropZone");
+        dropZone.classList.remove("is-nudge");
+        void dropZone.offsetWidth;
+        dropZone.classList.add("is-nudge");
+        return;
+      }
+      clearCheckError();
+      setBusy(true);
+      const form = new FormData();
+      form.append("template_id", template.id);
+      form.append("file", state.file, state.file.name || "sheet.jpg");
+      form.append("auto_align", byId("autoAlign").checked ? "true" : "false");
+      if (isPdfFile(state.file) && byId("pdfPages").value.trim()) {
+        form.append("pdf_pages", byId("pdfPages").value.trim());
+      }
+      try {
+        const result = await api("/api/check", { method: "POST", body: form });
+        state.result = result;
+        rememberLastJob(result.job_id);
+        renderResult(result);
+        if (window.matchMedia("(max-width: 959px)").matches) {
+          byId("result").scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "start",
+          });
+        }
+      } catch (err) {
+        state.result = null;
+        forgetLastJob();
+        renderResult(null);
+        showCheckError(err);
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Results
+  // ---------------------------------------------------------------------
+  function rememberLastJob(jobId) {
+    try {
+      localStorage.setItem(LAST_JOB_KEY, jobId);
+    } catch (_err) {
+      /* storage can be unavailable in private mode */
+    }
+  }
+
+  function forgetLastJob() {
+    try {
+      localStorage.removeItem(LAST_JOB_KEY);
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+
+  async function restoreLastJob() {
+    let jobId = null;
+    try {
+      jobId = localStorage.getItem(LAST_JOB_KEY);
+    } catch (_err) {
+      jobId = null;
+    }
+    if (!jobId || state.result) return;
+    try {
+      const result = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const created = Date.parse(result.created_at || "");
+      const fresh = Number.isFinite(created) && Date.now() - created < 24 * 3600 * 1000;
+      if (fresh && !state.result) {
+        state.result = result;
+        renderResult(result);
+      } else {
+        forgetLastJob();
+      }
+    } catch (_err) {
+      forgetLastJob();
+    }
+  }
+
+  function animateNumber(node, target) {
+    const finalText = formatScore(target);
+    if (prefersReducedMotion() || !Number.isFinite(target) || target === 0) {
+      node.textContent = finalText;
+      return;
+    }
+    const integer = Math.abs(target - Math.round(target)) < 1e-9;
+    const started = performance.now();
+    const duration = 700;
+    const step = (now) => {
+      const progress = Math.min(1, (now - started) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      if (integer) node.textContent = String(Math.round(target * eased));
+      else node.textContent = formatScore(target * eased);
+      if (progress < 1) requestAnimationFrame(step);
+      else node.textContent = finalText;
+    };
+    requestAnimationFrame(step);
+  }
+
+  function renderPageCard(page, index) {
+    const card = el("article", "page-card");
+    const head = el("div", "page-card-head");
+    head.append(el("span", "page-name", page.file_id || `Page ${index + 1}`));
+    const pills = el("div", "pill-row");
+    if (page.score !== null && page.score !== undefined) {
+      pills.append(el("span", "pill pill-good", `Score ${formatScore(page.score)}`));
+    }
+    if (page.multi_marked) pills.append(el("span", "pill pill-warn", "Multi-marked"));
+    if (pills.childElementCount) head.append(pills);
+    card.append(head);
+    if (page.note) card.append(el("p", "page-note", page.note));
+
+    const responses = page.responses && typeof page.responses === "object" ? page.responses : {};
+    const keys = Object.keys(responses);
+    if (keys.length) {
+      const grid = el("div", "answers");
+      for (const key of keys) {
+        const raw = responses[key];
+        const value = raw === null || raw === undefined ? "" : String(raw);
+        const empty = value.trim() === "";
+        const wide = !empty && value.length > 6;
+        const cell = el("div", `answer${empty ? " is-empty" : ""}${wide ? " is-wide" : ""}`);
+        cell.append(el("span", "answer-label", key));
+        const valueNode = el("span", "answer-value", empty ? "—" : value);
+        if (empty) valueNode.title = "Not marked";
+        cell.append(valueNode);
+        grid.append(cell);
+      }
+      card.append(grid);
+    }
+
+    if (page.marked_image_url) {
+      const wrapId = `marked-img-${index}`;
+      const foot = el("div", "page-foot");
+      const toggle = el("button", "btn btn-ghost btn-sm marked-toggle");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", wrapId);
+      const toggleLabel = el("span", null, "Show marked sheet");
+      toggle.append(icon("eye"), toggleLabel);
+
+      const wrap = el("div", "marked-wrap");
+      wrap.id = wrapId;
+      wrap.hidden = true;
+      const img = el("img", "marked-img");
+      img.alt = "Sheet with detected answers marked";
+      img.loading = "lazy";
+      img.decoding = "async";
+      wrap.append(img);
+
+      toggle.addEventListener("click", () => {
+        const open = toggle.getAttribute("aria-expanded") === "true";
+        toggle.setAttribute("aria-expanded", String(!open));
+        toggleLabel.textContent = open ? "Show marked sheet" : "Hide marked sheet";
+        wrap.hidden = open;
+        if (!open && !img.getAttribute("src")) img.src = page.marked_image_url;
+      });
+      foot.append(toggle);
+      card.append(foot, wrap);
+    }
+    return card;
+  }
+
+  function renderResult(result) {
+    const root = byId("result");
+    root.replaceChildren();
+    if (!result) {
+      root.hidden = true;
+      return;
+    }
+    root.hidden = false;
+
+    const pages = Array.isArray(result.pages) ? result.pages : [];
+    const errors = Array.isArray(result.errors) ? result.errors : [];
+    const columns = Array.isArray(result.columns) ? result.columns : [];
+    const graded = Boolean(result.has_evaluation);
+    const durationMs = Number(result.duration_ms) || 0;
+    const durationText =
+      durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)} s` : `${Math.max(1, Math.round(durationMs))} ms`;
+
+    // Header
+    const head = el("div", "result-head");
+    const heading = el("div", "result-heading");
+    heading.append(el("p", "eyebrow", graded ? "Graded result" : "Reading result"));
+    heading.append(el("h2", "result-title", result.template?.name || "Result"));
+    const metaParts = [result.file_name || "Upload"];
+    metaParts.push(`${pages.length} page${pages.length === 1 ? "" : "s"}`);
+    if (errors.length) metaParts.push(`${errors.length} problem${errors.length === 1 ? "" : "s"}`);
+    heading.append(el("p", "result-sub", metaParts.join("  ·  ")));
+    head.append(heading);
+    if (result.csv_url) {
+      const csv = el("a", "btn btn-secondary btn-sm");
+      csv.href = result.csv_url;
+      csv.download = `omr-results-${result.job_id || "job"}.csv`;
+      csv.append(icon("download"), el("span", null, "Download CSV"));
+      head.append(csv);
+    }
+    root.append(head);
+
+    // Score card (only when at least one page was read)
+    if (pages.length) {
+      const scored = pages.filter(
+        (page) => page.score !== null && page.score !== undefined && Number.isFinite(Number(page.score))
+      );
+      const total = graded ? scored.reduce((sum, page) => sum + Number(page.score), 0) : columns.length;
+      const card = el("div", "score-card");
+      const main = el("div", "score-main");
+      const left = el("div");
+      left.append(el("p", "score-label", graded ? "Total score" : "Fields read"));
+      const value = el("p", "score-value", "0");
+      left.append(value);
+      main.append(left, el("span", `score-stamp${graded ? "" : " stamp-good"}`, graded ? "Graded" : "Checked"));
+      card.append(main);
+
+      const stats = el("div", "score-stats");
+      const statParts = [`${pages.length} page${pages.length === 1 ? "" : "s"}`];
+      if (columns.length || Object.keys(pages[0]?.responses || {}).length) {
+        const fieldCount = columns.length || Object.keys(pages[0]?.responses || {}).length;
+        statParts.push(`${fieldCount} field${fieldCount === 1 ? "" : "s"}`);
+      }
+      if (graded) statParts.push(`${scored.length} scored`);
+      statParts.push(durationText);
+      for (const part of statParts) stats.append(el("span", null, part));
+      card.append(stats);
+      root.append(card);
+      animateNumber(value, Number(total) || 0);
+    }
+
+    // Page problems
+    for (const problem of errors) {
+      const alert = el("div", "alert warn");
+      alert.append(icon("alert"));
+      const body = el("div", "alert-body");
+      body.append(
+        el(
+          "p",
+          "alert-text",
+          `${problem.file_id || "File"}: ${problem.message || "This sheet could not be read."}`
+        )
+      );
+      alert.append(body);
+      root.append(alert);
+    }
+
+    for (const [index, page] of pages.entries()) {
+      root.append(renderPageCard(page, index));
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Boot
+  // ---------------------------------------------------------------------
+  async function init() {
+    bindViewEvents();
+    bindNewTemplateDialog();
+    bindEditorEvents();
+    bindCheckEvents();
+
+    const initial = location.hash === "#templates" ? "templates" : "check";
+    switchView(initial, { updateHash: false });
+    renderSelectedFile();
+
+    const ok = await loadTemplates();
+    if (ok) restoreLastJob();
+  }
+
+  init();
+})();

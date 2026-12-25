@@ -12,3 +12,7 @@ outputs/*
 **/__pycache__
 venv/
 OMRChecker.wiki/
+
+# Web app (webapp/): local virtualenv and per-request job output
+.venv/
+runtime/

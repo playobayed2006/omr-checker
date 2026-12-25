@@ -1,0 +1,22 @@
+# Render Blueprint for the OMR Checker web app.
+# Docs: https://render.com/docs/blueprint-spec
+#
+# Deploy: push this repository to GitHub, then in Render choose
+# "New → Blueprint", pick the repository and apply. Render prompts for
+# APP_PASSWORD during setup; leave it blank to run without a password.
+services:
+  - type: web
+    name: omr-checker
+    runtime: python
+    plan: free
+    # Closest region for South Asia. Change before the first deploy if needed
+    # (region: oregon | ohio | virginia | frankfurt | singapore).
+    region: singapore
+    buildCommand: pip install -r requirements-web.txt
+    startCommand: uvicorn webapp.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      # HTTP Basic password for the whole app. sync: false keeps it out of git
+      # and makes Render ask for it (and lets you edit it later in the dashboard).
+      - key: APP_PASSWORD
+        sync: false

@@ -1,0 +1,14 @@
+# Dependencies for the phone-friendly web app (webapp/).
+# Installs the OMRChecker engine requirements plus a headless OpenCV build and
+# the FastAPI server stack.
+-r requirements.txt
+
+opencv-python-headless>=4.8.0
+fastapi>=0.110.0
+uvicorn>=0.27.0
+python-multipart>=0.0.9
+
+# OMRChecker only needs PyMuPDF's classic PDF rendering API. Stay on the 1.x
+# line: 2.x pulls in onnxruntime and layout-analysis packages we don't use,
+# which makes free-tier builds much slower.
+PyMuPDF>=1.23.0,<2

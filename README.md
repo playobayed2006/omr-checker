@@ -9,9 +9,12 @@ OMR stands for Optical Mark Recognition, used to detect and interpret human-mark
 #### **Quick Links**
 
 - [Installation](#getting-started)
+- [Phone web app & Render deployment](WEBAPP.md)
 - [User Guide](https://github.com/Udayraj123/OMRChecker/wiki)
 - [Contributor Guide](https://github.com/Udayraj123/OMRChecker/blob/master/CONTRIBUTING.md)
 - [Project Ideas List](https://github.com/users/Udayraj123/projects/2/views/1)
+
+> **Want to check sheets from your phone?** This repository includes a phone-friendly web app in [`webapp/`](WEBAPP.md) with bundled demo templates and a template editor. See [WEBAPP.md](WEBAPP.md) for running it locally and deploying it to Render.com.
 
 <hr />
 

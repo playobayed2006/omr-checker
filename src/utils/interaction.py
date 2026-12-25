@@ -6,13 +6,22 @@ from screeninfo import get_monitors
 from src.logger import logger
 from src.utils.image import ImageUtils
 
-monitor_window = get_monitors()[0]
+try:
+    monitor_window = get_monitors()[0]
+except Exception:  # Headless servers (e.g. Render/Docker) have no monitor
+    monitor_window = None
+
+HAS_GUI = monitor_window is not None
 
 
 @dataclass
 class ImageMetrics:
     # TODO: Move TEXT_SIZE, etc here and find a better class name
-    window_width, window_height = monitor_window.width, monitor_window.height
+    window_width, window_height = (
+        (monitor_window.width, monitor_window.height)
+        if monitor_window is not None
+        else (1920, 1080)
+    )
     # for positioning image windows
     window_x, window_y = 0, 0
     reset_pos = [0, 0]
@@ -26,6 +35,10 @@ class InteractionUtils:
     @staticmethod
     def show(name, origin, pause=1, resize=False, reset_pos=None, config=None):
         image_metrics = InteractionUtils.image_metrics
+        if not HAS_GUI:
+            # Headless mode: never try to open GUI windows on a server.
+            logger.info(f"'{name}' skipped (headless mode, no display available)")
+            return
         if origin is None:
             logger.info(f"'{name}' - NoneType image to show!")
             if pause:

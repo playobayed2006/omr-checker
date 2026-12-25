@@ -7,6 +7,9 @@
 
 """
 import cv2
+import matplotlib
+
+matplotlib.use("Agg")  # Headless-safe backend (also for web servers)
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -198,7 +201,10 @@ class ImageUtils:
         """Load OMR image from file. Returns list of (display_name, image_array) tuples."""
         suffix = file_path.suffix.lower()
         if suffix == ".pdf":
-            import fitz
+            try:  # PyMuPDF >= 1.24.3 prefers ``pymupdf``; older wheels only have ``fitz``.
+                import pymupdf as fitz
+            except ImportError:
+                import fitz
 
             try:
                 doc = fitz.open(str(file_path))
