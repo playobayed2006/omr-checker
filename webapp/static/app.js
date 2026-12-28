@@ -40,6 +40,7 @@
     templates: [],
     templateId: AUTO_TEMPLATE_ID,
     file: null,
+    demoLayout: false,
     previewUrl: null,
     busy: false,
     result: null,
@@ -185,7 +186,7 @@
       dialog.addEventListener("cancel", onCancel);
       dialog.addEventListener("click", onBackdrop);
       dialog.showModal();
-      ok.focus();
+      (danger ? cancel : ok).focus();
     });
   }
 
@@ -302,12 +303,12 @@
     select.replaceChildren();
     const autoOption = document.createElement("option");
     autoOption.value = AUTO_TEMPLATE_ID;
-    autoOption.textContent = "Auto · Detect from photo";
+    autoOption.textContent = "Detect automatically";
     select.append(autoOption);
     for (const template of state.templates) {
       const option = document.createElement("option");
       option.value = template.id;
-      option.textContent = template.name;
+      option.textContent = template.name + (template.has_evaluation ? " · With answer key" : "");
       select.append(option);
     }
     const stillExists =
@@ -329,6 +330,11 @@
     syncCheckButton();
   }
 
+  function defaultDemo() {
+    return state.templates.find(t => t.is_demo && t.has_evaluation) ||
+      state.templates.find(t => t.is_demo);
+  }
+
   function updateTemplateHints() {
     const template = getSelectedTemplate();
     const badge = byId("templateBadge");
@@ -337,9 +343,9 @@
     if (isAutoMode()) {
       badge.hidden = true;
       hint.textContent =
-        "Reads the bubble layout from your photo, saves it as a template and checks the sheet. No template needed.";
+        "We’ll find the bubbles and save the layout. Choose a saved layout here if you already have a key.";
       hint.hidden = false;
-      demo.hidden = !state.templates.some((t) => t.id === "demo-mobile");
+      demo.hidden = !defaultDemo();
       return;
     }
     if (!template) {
@@ -350,10 +356,9 @@
     }
     badge.hidden = !template.has_evaluation;
     hint.textContent =
-      template.description ||
       (template.has_evaluation
         ? "Answer sheets are scored against its key."
-        : "Reads responses only, no scoring.");
+        : "Reads the marks. You can add an answer key after scanning.");
     hint.hidden = false;
     demo.hidden = !template.is_demo;
   }
@@ -399,7 +404,7 @@
     const foot = el("div", "tcard-foot");
     const openButton = el("button", "text-link tcard-open");
     openButton.type = "button";
-    openButton.append(el("span", null, "Open editor"));
+    openButton.append(el("span", null, "Edit layout"));
     openButton.append(icon("arrow-right"));
     openButton.addEventListener("click", () => openEditor(template.id));
 
@@ -420,7 +425,10 @@
     remove.addEventListener("click", () => deleteTemplateById(template.id, template.name));
 
     tools.append(duplicate, remove);
-    foot.append(openButton, tools);
+    const keyButton = el("button", "text-link", template.has_evaluation ? "Edit key" : "Add key");
+    keyButton.type = "button";
+    keyButton.addEventListener("click", () => openEditor(template.id, "evaluation"));
+    foot.append(openButton, keyButton, tools);
     card.append(foot);
     return card;
   }
@@ -549,6 +557,273 @@
     return byId(`edit-${key}`);
   }
 
+  // ---------------------------------------------------------------------
+  // Answer key quick entry: "a,b,c,d,a" -> evaluation.json
+  // ---------------------------------------------------------------------
+  const QUESTION_LABEL_RE = /^q(?:uestion)?[-_ ]?(\d+)$/i;
+  const FIELD_RANGE_RE = /^([^.\d]+)(\d+)\.{2,3}(\d+)$/;
+
+  function expandFieldLabel(label) {
+    const text = String(label ?? "").trim();
+    if (!text) return [];
+    const range = FIELD_RANGE_RE.exec(text);
+    if (!range) return [text];
+    const [, prefix, startText, endText] = range;
+    const start = Number(startText);
+    const end = Number(endText);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || end - start > 1000) {
+      return [text];
+    }
+    const expanded = [];
+    for (let n = start; n <= end; n += 1) expanded.push(`${prefix}${n}`);
+    return expanded;
+  }
+
+  function templateFieldsFromLayout(layoutText) {
+    let layout;
+    try {
+      layout = JSON.parse(layoutText || "{}");
+    } catch (err) {
+      throw new Error(err.message || "invalid JSON");
+    }
+    const blocks =
+      layout && typeof layout.fieldBlocks === "object" && layout.fieldBlocks ? layout.fieldBlocks : {};
+    const custom =
+      layout && typeof layout.customLabels === "object" && layout.customLabels ? layout.customLabels : {};
+
+    const customForLabel = new Map();
+    for (const [key, labels] of Object.entries(custom)) {
+      if (!Array.isArray(labels)) continue;
+      for (const label of labels.flatMap(expandFieldLabel)) customForLabel.set(label, key);
+    }
+
+    const all = [];
+    const seen = new Set();
+    const seenCustom = new Set();
+    for (const block of Object.values(blocks)) {
+      if (!block || typeof block !== "object") continue;
+      const labels = Array.isArray(block.fieldLabels) ? block.fieldLabels : [];
+      for (const label of labels) {
+        for (const expanded of expandFieldLabel(label)) {
+          if (customForLabel.has(expanded)) {
+            const customKey = customForLabel.get(expanded);
+            if (!seenCustom.has(customKey)) {
+              seenCustom.add(customKey);
+              if (!seen.has(customKey)) {
+                seen.add(customKey);
+                all.push(customKey);
+              }
+            }
+            continue;
+          }
+          if (!seen.has(expanded)) {
+            seen.add(expanded);
+            all.push(expanded);
+          }
+        }
+      }
+    }
+    for (const key of Object.keys(custom)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        all.push(key);
+      }
+    }
+    return all;
+  }
+
+  function parseQuickAnswers(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return { answers: [] };
+    const tokens = raw.split(/[\s,;|]+/).filter(Boolean);
+    const answers = [];
+    for (const token of tokens) {
+      let answer = token.toUpperCase();
+      if (!/^[A-Z0-9]+$/.test(answer)) {
+        return {
+          error: `"${token}" is not a valid answer. Use letters like A, B or C (BC for multiple marks), or digits.`,
+        };
+      }
+      if (/^[A-Z]{2,}$/.test(answer)) {
+        answer = answer.split("").sort().join("");
+      }
+      answers.push(answer);
+    }
+    return { answers };
+  }
+
+  function summarizeFieldList(fields) {
+    if (fields.length <= 4) return fields.join(", ");
+    const first = fields[0];
+    const last = fields[fields.length - 1];
+    const firstMatch = /^([^\d]+)(\d+)$/.exec(first);
+    const lastMatch = /^([^\d]+)(\d+)$/.exec(last);
+    if (firstMatch && lastMatch && firstMatch[1] === lastMatch[1]) {
+      const start = Number(firstMatch[2]);
+      const contiguous = fields.every((field, index) => {
+        const match = /^([^\d]+)(\d+)$/.exec(field);
+        return match && match[1] === firstMatch[1] && Number(match[2]) === start + index;
+      });
+      if (contiguous) return `${first}–${last}`;
+    }
+    return `${fields[0]}, ${fields[1]} … ${last}`;
+  }
+
+  function chooseAnswerFields(allFields, count) {
+    if (!allFields.length) {
+      return { error: "This template has no fields to match answers against. Check template.json." };
+    }
+    const withNumbers = [];
+    for (const field of allFields) {
+      const match = QUESTION_LABEL_RE.exec(field);
+      if (match) withNumbers.push({ field, number: Number(match[1]) });
+    }
+    withNumbers.sort((a, b) => a.number - b.number);
+    const questionFields = withNumbers.map((entry) => entry.field);
+
+    if (questionFields.length && questionFields.length === count) {
+      return { fields: questionFields, kind: "questions" };
+    }
+    if (allFields.length === count) {
+      return { fields: allFields, kind: "all" };
+    }
+
+    const expected = [];
+    if (questionFields.length) {
+      expected.push(`${questionFields.length} question answers (${summarizeFieldList(questionFields)})`);
+    }
+    if (allFields.length !== questionFields.length) {
+      expected.push(`${allFields.length} total fields (${summarizeFieldList(allFields)})`);
+    }
+    return {
+      error: `Found ${count} answer${count === 1 ? "" : "s"}, but this template expects ${expected.join(" or ")}.`,
+    };
+  }
+
+  function buildQuickEvaluation(answers, fields, existingText) {
+    let markingSchemes = { DEFAULT: { correct: "1", incorrect: "0", unmarked: "0" } };
+    let shouldExplain = false;
+    let enableCsv = false;
+    if (existingText && existingText.trim()) {
+      try {
+        const existing = JSON.parse(existingText);
+        if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+          if (
+            existing.marking_schemes &&
+            typeof existing.marking_schemes === "object" &&
+            existing.marking_schemes.DEFAULT
+          ) {
+            markingSchemes = existing.marking_schemes;
+          }
+          const options = existing.options && typeof existing.options === "object" ? existing.options : {};
+          if (typeof options.should_explain_scoring === "boolean") {
+            shouldExplain = options.should_explain_scoring;
+          }
+          if (typeof options.enable_evaluation_table_to_csv === "boolean") {
+            enableCsv = options.enable_evaluation_table_to_csv;
+          }
+        }
+      } catch (_) {
+        // Keep defaults when the current editor text is not valid JSON yet.
+      }
+    }
+    const options = {
+      questions_in_order: fields,
+      answers_in_order: answers,
+      should_explain_scoring: shouldExplain,
+    };
+    if (enableCsv) options.enable_evaluation_table_to_csv = true;
+    return {
+      source_type: "custom",
+      options,
+      marking_schemes: markingSchemes,
+    };
+  }
+
+  function setQuickStatus(kind, text) {
+    byId("quickAnswerInput").setAttribute("aria-invalid", String(kind === "error"));
+    const status = byId("quickAnswerStatus");
+    if (!status) return;
+    status.className = `quick-answer-status${kind ? ` is-${kind}` : ""}`;
+    delete status.dataset.summary;
+    status.textContent = text || "";
+    status.hidden = !text;
+  }
+
+  function applyQuickAnswers() {
+    const ed = state.editor;
+    if (!ed) return;
+    const input = byId("quickAnswerInput");
+    const textarea = editorTextarea("evaluation");
+    ed.quickEdited = true;
+    ed.quickPending = true;
+    updateDirtyUI();
+    setMsg(byId("msg-evaluation"), null);
+    if (!input.value.trim()) {
+      setQuickStatus("error", "Enter the correct answers before saving.");
+      return;
+    }
+    const parsed = parseQuickAnswers(input.value);
+    if (parsed.error) {
+      setQuickStatus("error", parsed.error);
+      return;
+    }
+    let allFields;
+    try {
+      allFields = templateFieldsFromLayout(editorTextarea("layout").value);
+    } catch (err) {
+      setQuickStatus("error", `Cannot read template.json: ${err.message}`);
+      return;
+    }
+    const chosen = chooseAnswerFields(allFields, parsed.answers.length);
+    if (chosen.error) {
+      setQuickStatus("error", chosen.error);
+      return;
+    }
+    const evaluation = buildQuickEvaluation(parsed.answers, chosen.fields, textarea.value);
+    textarea.value = `${JSON.stringify(evaluation, null, 2)}\n`;
+    ed.quickPending = false;
+    updateDirtyUI();
+    setMsg(byId("msg-evaluation"), null);
+    const summary = `${parsed.answers.length} answer${parsed.answers.length === 1 ? "" : "s"} mapped to ${summarizeFieldList(chosen.fields)}.`;
+    setQuickStatus("ok", `${summary} Ready to save.`);
+    byId("quickAnswerStatus").dataset.summary = summary;
+  }
+
+  function syncQuickAnswerFromEvaluation(text) {
+    const input = byId("quickAnswerInput");
+    state.editor.quickPending = false;
+    state.editor.quickEdited = false;
+    input.value = "";
+    setQuickStatus(null, "");
+    updateAnswerGuide(text);
+    if (!text || !text.trim()) return;
+    try {
+      const evaluation = JSON.parse(text);
+      if (!evaluation || evaluation.source_type !== "custom") return;
+      const answers = evaluation.options?.answers_in_order;
+      if (!Array.isArray(answers) || !answers.length) return;
+      if (!answers.every(answer => typeof answer === "string" && /^[A-Za-z0-9]+$/.test(answer))) return;
+      input.value = answers.join(", ");
+      setQuickStatus(null, "These answers match the current key.");
+    } catch (_) {
+      // The advanced editor can contain incomplete JSON while typing.
+    }
+  }
+
+  function updateAnswerGuide(text) {
+    let fields = [];
+    try {
+      fields = templateFieldsFromLayout(state.editor.saved.layout);
+    } catch {
+      // Keep the editor accessible so a broken layout can be repaired.
+    }
+    const questions = fields.filter(field => QUESTION_LABEL_RE.test(field));
+    const count = questions.length || fields.length;
+    byId("answerGuide").textContent = `Enter ${count} answer${count === 1 ? "" : "s"} in order.` +
+      (text.trim() ? "" : " Each correct answer earns 1 point. Wrong and blank answers earn 0.");
+  }
+
   function editorMetaDirty() {
     const ed = state.editor;
     if (!ed) return false;
@@ -561,6 +836,7 @@
   function anyEditorDirty() {
     const ed = state.editor;
     if (!ed) return false;
+    if (ed.quickPending) return true;
     if (["layout", "config", "evaluation"].some((key) => editorTextarea(key).value !== ed.saved[key])) {
       return true;
     }
@@ -571,7 +847,7 @@
     const ed = state.editor;
     if (!ed) return;
     for (const key of ["layout", "config", "evaluation"]) {
-      byId(`etab-${key}`).classList.toggle("is-dirty", editorTextarea(key).value !== ed.saved[key]);
+      byId(`etab-${key}`).classList.toggle("is-dirty", editorTextarea(key).value !== ed.saved[key] || (key === "evaluation" && ed.quickPending));
     }
     byId("etab-details").classList.toggle("is-dirty", editorMetaDirty());
   }
@@ -581,6 +857,7 @@
     if (!ed) return;
     const tab = EDITOR_TABS.includes(name) ? name : "layout";
     ed.activeTab = tab;
+    byId("editorSub").hidden = tab === "evaluation";
     for (const button of $$(".etab")) {
       const active = button.dataset.etab === tab;
       button.classList.toggle("is-active", active);
@@ -626,6 +903,10 @@
       editorTextarea(key).value = ed.saved[key];
       setMsg(byId(`msg-${key}`), null);
     }
+    syncQuickAnswerFromEvaluation(ed.saved.evaluation);
+    const advanced = ed.saved.evaluation.trim() && !byId("quickAnswerInput").value;
+    byId("advancedKey").open = Boolean(advanced);
+    if (advanced) setQuickStatus(null, "This key uses advanced scoring. Entering a full set of answers here replaces its answer rules.");
     byId("metaName").value = detail.name;
     byId("metaDescription").value = detail.description || "";
     setMsg(byId("metaMsg"), null);
@@ -635,10 +916,19 @@
     resetPreviewPicker();
     renderAssets();
     setEditorTab(ed.activeTab || "layout");
+    syncCheckButton();
     updateDirtyUI();
   }
 
   async function openEditor(templateId, tab = "layout") {
+    if (state.editor?.detail.id === templateId) {
+      setEditorTab(tab);
+      return;
+    }
+    if (state.editor) {
+      await requestCloseEditor();
+      if (state.editor) return;
+    }
     try {
       const detail = await api(`/api/templates/${encodeURIComponent(templateId)}`);
       const files = detail.files || {};
@@ -680,20 +970,29 @@
     window.scrollTo(0, 0);
   }
 
-  async function saveEditorFile(key) {
+  async function saveEditorFile(key, grade = false) {
     const ed = state.editor;
     if (!ed) return;
     const filename = FILE_KEYS[key];
     const textarea = editorTextarea(key);
     const content = textarea.value;
     const msg = byId(`msg-${key}`);
+    if (key === "evaluation" && editorTextarea("layout").value !== ed.saved.layout) {
+      setMsg(msg, { text: "Save the changes in Layout first, then check the question count before saving the key." });
+      return;
+    }
+    if (key === "evaluation" && ed.quickPending) {
+      byId("quickAnswerInput").focus();
+      return;
+    }
     if (key === "evaluation" && !content.trim()) {
-      setMsg(msg, { text: "There is no answer key yet. Paste one above or press Fill example, then save." });
+      setMsg(msg, { text: "There is no answer key yet. Type quick answers above, paste JSON, or press Fill example, then save." });
       return;
     }
     const button = $(`[data-save="${key}"]`);
     const original = button.textContent;
     button.disabled = true;
+    if (key === "evaluation") byId("gradeNow").disabled = true;
     button.textContent = "Saving…";
     try {
       const detail = await api(
@@ -703,18 +1002,40 @@
       if (state.editor !== ed) return;
       ed.detail = detail;
       ed.saved[key] = content;
+      if (key === "layout") {
+        updateAnswerGuide(editorTextarea("evaluation").value);
+        if (ed.quickEdited) {
+          applyQuickAnswers();
+        }
+      }
       setMsg(msg, null);
+      if (key === "evaluation" && textarea.value === content && !ed.quickPending) {
+        ed.quickEdited = false;
+        const quickStatus = byId("quickAnswerStatus");
+        if (quickStatus.classList.contains("is-ok") && quickStatus.dataset.summary) {
+          quickStatus.textContent = `${quickStatus.dataset.summary} Answer key saved.`;
+        }
+      }
       updateDirtyUI();
       renderEditorHeader();
-      await refreshTemplates();
-      toast(`${filename} saved`);
+      const refreshed = await refreshTemplates();
+      if (state.editor !== ed || !refreshed) return;
+      toast(key === "evaluation" ? "Answer key saved" : `${filename} saved`);
+      if (grade && canGradeSheet() && state.view === "templates" &&
+          textarea.value === content && !ed.quickPending && getResultTemplate()?.has_evaluation) {
+        selectLayout(ed.detail.id);
+        switchView("check");
+        byId("checkForm").requestSubmit();
+      }
     } catch (err) {
       if (state.editor === ed) {
         setMsg(msg, { text: err.message || "Could not save this file.", logs: err.logs });
       }
     } finally {
       button.disabled = false;
+      if (key === "evaluation") byId("gradeNow").disabled = false;
       button.textContent = original;
+      syncCheckButton();
     }
   }
 
@@ -731,17 +1052,6 @@
     } catch (err) {
       setMsg(msg, { text: `Cannot format: ${err.message}` });
     }
-  }
-
-  function handleCodeTab(event) {
-    if (event.key !== "Tab" || event.shiftKey) return;
-    const textarea = event.target;
-    event.preventDefault();
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    textarea.value = `${textarea.value.slice(0, start)}  ${textarea.value.slice(end)}`;
-    textarea.selectionStart = textarea.selectionEnd = start + 2;
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
   // Editor: assets
@@ -967,8 +1277,14 @@
     for (const key of ["layout", "config", "evaluation"]) {
       const textarea = editorTextarea(key);
       textarea.addEventListener("input", updateDirtyUI);
-      textarea.addEventListener("keydown", handleCodeTab);
+
     }
+    byId("gradeNow").addEventListener("click", () => saveEditorFile("evaluation", true));
+    editorTextarea("evaluation").addEventListener("input", event => {
+      syncQuickAnswerFromEvaluation(event.target.value);
+      updateDirtyUI();
+    });
+    byId("quickAnswerInput").addEventListener("input", applyQuickAnswers);
     for (const button of $$("[data-format]")) {
       button.addEventListener("click", () => formatEditorJson(button.dataset.format));
     }
@@ -989,6 +1305,8 @@
         });
         if (!ok) return;
       }
+      byId("quickAnswerInput").value = "";
+      setQuickStatus(null, "");
       textarea.value = EXAMPLE_EVALUATION;
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       setMsg(byId("msg-evaluation"), null);
@@ -1073,7 +1391,15 @@
   // ---------------------------------------------------------------------
   function syncCheckButton() {
     const button = byId("checkBtn");
-    if (!state.busy) button.disabled = !state.file;
+    button.disabled = state.busy || !state.file;
+    if (!state.busy) {
+      byId("checkBtnLabel").textContent = getSelectedTemplate()?.has_evaluation ? "Grade sheet" : "Check sheet";
+    }
+    const grading = canGradeSheet();
+    byId("gradeNow").hidden = !grading;
+    const saveKey = $('[data-save="evaluation"]');
+    saveKey.classList.toggle("btn-primary", !grading);
+    if (!saveKey.disabled) saveKey.textContent = grading ? "Save key only" : "Save answer key";
     byId("templateSelect").disabled = state.busy;
   }
 
@@ -1084,7 +1410,10 @@
     button.setAttribute("aria-busy", String(busy));
     byId("checkBtnLabel").textContent = busy ? "Checking sheet…" : "Check sheet";
     byId("busyNote").hidden = !busy;
-    if (busy) button.disabled = true;
+    for (const id of ["chooseFileBtn", "takePhotoBtn", "removeFileBtn", "demoBtn", "pdfPages", "autoAlign"]) {
+      byId(id).disabled = busy;
+    }
+    byId("result").inert = busy;
     syncCheckButton();
   }
 
@@ -1124,7 +1453,7 @@
     byId("dropFilled").hidden = false;
     byId("removeFileBtn").hidden = false;
     byId("pdfPagesField").hidden = !pdf;
-    byId("fileMeta").textContent = formatBytes(file.size);
+    byId("fileMeta").textContent = `${file.name} · ${formatBytes(file.size)}`;
     if (pdf) {
       const img = byId("dropImg");
       img.hidden = true;
@@ -1146,6 +1475,7 @@
       URL.revokeObjectURL(state.previewUrl);
       state.previewUrl = null;
     }
+    resetResults();
     state.file = null;
     const camera = byId("cameraInput");
     const picker = byId("fileInput");
@@ -1155,7 +1485,7 @@
   }
 
   function setFile(file) {
-    if (!file) return;
+    if (!file || state.busy) return;
     const name = file.name || "sheet";
     const pdf = isPdfFile(file);
     const image = isSupportedImage(file);
@@ -1178,7 +1508,7 @@
       showCheckError(new ApiError("That file is over 25 MB. Keep photos and PDFs under 25 MB."));
       return;
     }
-    clearCheckError();
+    resetResults();
     if (state.previewUrl) {
       URL.revokeObjectURL(state.previewUrl);
       state.previewUrl = null;
@@ -1190,8 +1520,10 @@
 
   async function loadDemoSheet() {
     const template = getSelectedTemplate();
-    const demoId = template && template.is_demo ? template.id : isAutoMode() ? "demo-mobile" : null;
+    const demoId = isAutoMode() ? defaultDemo()?.id : template?.is_demo ? template.id : null;
     if (!demoId) return;
+    const currentFile = state.file;
+    const currentLayout = state.templateId;
     const link = byId("demoBtn");
     const label = byId("demoLabel");
     const original = label.textContent;
@@ -1213,20 +1545,52 @@
       }
       const blob = await res.blob();
       const file = new File([blob], `${demoId}-sample.jpg`, { type: "image/jpeg" });
+      if (state.busy || currentFile !== state.file || currentLayout !== state.templateId) return;
+      const auto = isAutoMode() || state.demoLayout;
       setFile(file);
-      toast("Sample sheet loaded. Press Check sheet.");
+      if (auto) {
+        selectLayout(demoId);
+        state.demoLayout = true;
+      }
+      byId("checkBtn").scrollIntoView({ block: "nearest" });
     } catch (err) {
       showCheckError(err);
     } finally {
-      link.disabled = false;
+      link.disabled = state.busy;
       label.textContent = original;
     }
   }
 
+  function resetResults() {
+    if (state.demoLayout) selectLayout(AUTO_TEMPLATE_ID);
+    state.result = null;
+    forgetLastJob();
+    renderResult(null);
+    clearCheckError();
+    byId("pdfPages").value = "";
+  }
+
+  function getResultTemplate() {
+    return state.templates.find(template => template.id === state.result?.template?.id);
+  }
+
+  function canGradeSheet() {
+    return Boolean(state.file && !state.busy && state.editor &&
+      state.result?.template?.id === state.editor.detail.id);
+  }
+
+  function selectLayout(id) {
+    state.demoLayout = false;
+    state.templateId = id;
+    byId("templateSelect").value = id;
+    updateTemplateHints();
+    syncCheckButton();
+  }
+
   function bindCheckEvents() {
     byId("templateSelect").addEventListener("change", (event) => {
-      state.templateId = event.target.value || null;
-      updateTemplateHints();
+      selectLayout(event.target.value);
+      clearCheckError();
     });
 
     byId("takePhotoBtn").addEventListener("click", () => byId("cameraInput").click());
@@ -1248,6 +1612,12 @@
     byId("demoBtn").addEventListener("click", loadDemoSheet);
 
     const drop = byId("dropZone");
+    byId("dropEmpty").addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        drop.click();
+      }
+    });
     drop.addEventListener("click", () => {
       if (!state.file && !state.busy) byId("fileInput").click();
     });
@@ -1300,7 +1670,8 @@
         rememberLastJob(result.job_id);
         if (result.auto_config) await refreshTemplates();
         renderResult(result);
-        if (window.matchMedia("(max-width: 959px)").matches) {
+        if (state.view === "check") {
+          byId("result").focus({ preventScroll: true });
           byId("result").scrollIntoView({ block: "start" });
         }
       } catch (err) {
@@ -1345,14 +1716,15 @@
       const result = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
       const created = Date.parse(result.created_at || "");
       const fresh = Number.isFinite(created) && Date.now() - created < 24 * 3600 * 1000;
-      if (fresh && !state.result) {
+      if (state.file || state.result || state.busy) return;
+      if (fresh) {
         state.result = result;
         renderResult(result);
       } else {
         forgetLastJob();
       }
     } catch (_err) {
-      forgetLastJob();
+      if (!state.result) forgetLastJob();
     }
   }
 
@@ -1455,6 +1827,7 @@
     );
     head.append(badge);
     card.append(head);
+    card.append(el("p", "field-hint", "Before grading, check that every question has boxes over its bubbles. If any are missing, try a clearer photo or choose a matching layout."));
 
     if (info.preview) {
       const frame = el("div", "auto-preview");
@@ -1468,27 +1841,30 @@
     }
 
     const actions = el("div", "auto-actions");
-    const open = el("button", "btn btn-primary btn-sm");
+    const open = el("button", "btn btn-sm", "Edit layout");
     open.type = "button";
-    open.textContent = "Open template";
-    open.addEventListener("click", async () => {
-      switchView("templates");
-      await refreshTemplates();
-      await openEditor(template.id, "layout");
-    });
-    const use = el("button", "btn btn-sm");
+    open.addEventListener("click", () => editResultTemplate("layout"));
+    const use = el("button", "btn btn-sm", "Use this layout");
     use.type = "button";
-    use.textContent = "Use this template";
     use.addEventListener("click", () => {
-      state.templateId = template.id;
-      const select = byId("templateSelect");
-      if (select) select.value = template.id;
-      updateTemplateHints();
-      toast("Template selected for checks");
+      if (!getResultTemplate()) return toast("This layout is no longer available.", "error");
+      selectLayout(template.id);
+      byId("templateSelect").focus();
+      window.scrollTo(0, 0);
     });
     actions.append(open, use);
     card.append(actions);
     return card;
+  }
+
+  async function editResultTemplate(tab) {
+    const template = getResultTemplate();
+    if (!template) return toast("This layout is no longer available.", "error");
+    switchView("templates");
+    await openEditor(template.id, tab);
+    if (state.editor?.detail.id === template.id && state.view === "templates") {
+      byId(tab === "evaluation" ? "quickAnswerInput" : "etab-layout").focus();
+    }
   }
 
   function renderResult(result) {
@@ -1527,9 +1903,7 @@
     }
     root.append(head);
 
-    if (result.auto_config) {
-      root.append(renderAutoConfig(result.auto_config));
-    }
+
 
     // Score card (only when at least one page was read)
     if (pages.length) {
@@ -1558,6 +1932,23 @@
       card.append(stats);
       root.append(card);
       value.textContent = formatScore(Number(total) || 0);
+      const actions = el("div", "auto-actions");
+      if (!graded) {
+        const key = el("button", "btn btn-primary", getResultTemplate()?.has_evaluation ? "Review answer key" : "Add answer key");
+        key.type = "button";
+        key.addEventListener("click", () => editResultTemplate("evaluation"));
+        actions.append(key);
+        if (!state.file) card.append(el("p", "field-hint", "Previous result. Choose the file again to grade it."));
+      }
+      const next = el("button", "btn", "Check another sheet");
+      next.type = "button";
+      next.addEventListener("click", () => {
+        clearFile();
+        byId("chooseFileBtn").focus();
+        window.scrollTo(0, 0);
+      });
+      actions.append(next);
+      card.append(actions);
     }
 
     // Page problems
@@ -1576,6 +1967,7 @@
       root.append(alert);
     }
 
+    if (result.auto_config) root.append(renderAutoConfig(result.auto_config));
     for (const [index, page] of pages.entries()) {
       root.append(renderPageCard(page, index));
     }
@@ -1592,6 +1984,7 @@
 
     const initial = location.hash === "#templates" ? "templates" : "check";
     switchView(initial, { updateHash: false });
+    renderTemplateSelect();
     renderSelectedFile();
 
     const ok = await loadTemplates();

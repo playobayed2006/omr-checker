@@ -31,7 +31,9 @@ The bundled demo templates work out of the box:
 | `demo-mobile` | `samples/sample1/MobileCamera/sheet1.jpg` | Corner-marker crop, roll number + 20 questions, no scoring |
 | `demo-mcq4` | `samples/sample4/IMG_20201116_143512.jpg` | 11 four-option questions scored against `evaluation.json` (+3 / −1 / 0) |
 
-Keep **Auto · Detect from photo** selected and press **Try a demo sheet**, then **Check sheet** (or pick one of the demo templates to see the manual flow).
+Press **Try a demo sheet** and then **Grade sheet**. The app selects the matching scored demo layout when available. Adding your own file returns you to automatic detection if you started there.
+
+For a score, review the detected boxes and click **Add answer key** in the result. Enter the correct answers and choose **Save and grade sheet** to grade the same upload. The key is saved on the server for that layout. **Check another sheet** clears the upload and result while keeping your selected layout. After a reload, choose the file again to grade it.
 
 To test the password gate locally, set `APP_PASSWORD=secret` before starting uvicorn (any username works in the browser prompt).
 
@@ -76,14 +78,14 @@ Optional environment variables:
 
 ### Auto mode (default)
 
-On the **Check** screen, **Auto · Detect from photo** is selected by default. Add a photo (or PDF) of the whole sheet and press **Check sheet**. The server:
+On the **Check** screen, **Detect automatically** is selected by default. Add a photo (or PDF) of the whole sheet and press **Check sheet**. The server:
 
 1. Decodes the image, resizes to the processing size and runs the same `CropPage` preprocessor OMRChecker uses.
 2. Finds the dominant bubble shapes and clusters them into rows/columns and field blocks (digit columns detect vertical 0–9 blocks; wider grids detect horizontal A/B/C/… MCQ blocks).
 3. Writes a new template folder `templates/auto-<hash>/` with the inferred `template.json`, `config.json` and `meta.json` (an identical layout is reused instead of duplicated).
 4. Runs the check on that template and returns the normal result plus an `auto_config` block with a preview image and block/field summary.
 
-The result card shows the detected boxes drawn on the photo, with **Open template** (edit the layout, config or answer key) and **Use this template** (pin it in the template dropdown for later checks). Auto-detected fields read in order (`d1…` for digit columns, `q1…` for question rows); add an `evaluation.json` under **Answer key** if you want scoring. Generated templates live on the server like any other UI-created template, so on Render's free plan they reset on redeploy/sleep unless copied into the repo. If auto-detection fails (sheet cut off, glare, very low contrast, or a non-grid layout), the app returns a readable message — retake the photo with all four corners visible.
+The result card shows the detected boxes drawn on the photo, with **Edit layout** (edit the layout, config or answer key) and **Use this layout** (pin it in the template dropdown for later checks). Auto-detected fields read in order (`d1…` for digit columns, `q1…` for question rows); add an `evaluation.json` under **Answer key** if you want scoring. Generated templates live on the server like any other UI-created template, so on Render's free plan they reset on redeploy/sleep unless copied into the repo. If auto-detection fails (sheet cut off, glare, very low contrast, or a non-grid layout), the app returns a readable message — retake the photo with all four corners visible.
 
 ### Manual templates
 
@@ -102,17 +104,17 @@ A typical workflow for a custom sheet:
 1. Open **Templates**. Either press **New template → Copy an existing template** (e.g. copy `demo-mobile` if your sheet has the four corner markers like sample 1, or `demo-mcq4` for a plain sheet) or start from the **Blank starter** (one 5-option MCQ block).
 2. Open the **Layout** tab and shape `template.json` to your sheet. The upstream [OMRChecker wiki](https://github.com/Udayraj123/OMRChecker/wiki) explains each option; the field-block geometry is the same. Save.
 3. Open the **Preview** tab, upload a real photo of your sheet, and press **Render layout preview**. A headless twin of `--setLayout` draws every bubble box on top of the sheet. Adjust the numbers until the boxes sit on your bubbles.
-4. To score answers, open **Answer key**. Either press **Fill example** and edit the answers, or use a CSV key. Save.
+4. To score answers, open **Answer key** and type the answers in order in **Correct answers** — for example `a,b,c,d,a` (commas, spaces or new lines all work; use `BC` for multiple correct marks). The app generates the JSON under **Advanced scoring and JSON** automatically: question fields (`q1…`) are used when the count matches, otherwise all template fields are used. Marking schemes from an existing `evaluation.json` are preserved. Press **Save answer key** to validate and store it. You can also edit the JSON directly, press **Fill example**, or use a CSV key.
 5. Go back to **Check**, choose your template and upload a photo (or press **Try a demo sheet** only for the bundled demos — it loads the matching sample sheet).
 
-`evaluation.json` example (answers in order, with weights):
+`evaluation.json` generated by typing `a,b,c,d,a` on a five-question template (answers in order, with weights):
 
 ```json
 {
   "source_type": "custom",
   "options": {
-    "questions_in_order": ["q1..10"],
-    "answers_in_order": ["A", "B", "C", "D", "A", "B", "C", "D", "A", "B"],
+    "questions_in_order": ["q1", "q2", "q3", "q4", "q5"],
+    "answers_in_order": ["A", "B", "C", "D", "A"],
     "should_explain_scoring": false
   },
   "marking_schemes": {
@@ -183,7 +185,7 @@ Errors are JSON: `{"error": "<friendly message>", "logs": "<trimmed engine log>"
 
 ## Troubleshooting
 
-- **Auto-detect didn't find the layout:** make sure the whole sheet is in frame, in focus, in good light and on a contrasting background. Straight-on photos work best; use **Auto-align tilt** for slight skew. The preview image on the result shows which boxes were detected.
+- **Auto-detect didn't find the layout:** make sure the whole sheet is in frame, in focus, in good light and on a contrasting background. Straight-on photos work best; use **Straighten a tilted scan** for slight skew. The preview image on the result shows which boxes were detected.
 - **"Corner markers not found" / the preview boxes are far off:** the template doesn't match the sheet. Compare against the bundled demo for the same kind of sheet; the Preview tab shows immediately where the boxes land.
 - **HEIC photos:** not supported by the engine. On iPhone use *Camera → Formats → Most Compatible*, or share/export the photo as JPG.
 - **Blank results on a PDF:** set the page range in the form (or `pdf_params.pdf_page` in `config.json`). Pages start at 1.
