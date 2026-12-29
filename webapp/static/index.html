@@ -229,10 +229,22 @@
             <!-- Evaluation -->
             <div id="epanel-evaluation" class="editor-panel" role="tabpanel" aria-labelledby="etab-evaluation" hidden>
               <div class="quick-answer">
-                <label class="label" for="quickAnswerInput">Correct answers</label>
+                <h2 class="label" id="keyHeading">Correct answers</h2>
                 <p class="field-hint" id="answerGuide"></p>
-                <p class="field-hint" id="answerHelp">Separate answers with commas, spaces or new lines. Use BC if both B and C must be marked.</p>
-                <textarea id="quickAnswerInput" aria-describedby="answerGuide answerHelp quickAnswerStatus" class="text-input quick-answer-input" rows="3" spellcheck="false" autocomplete="off" autocorrect="off" placeholder="A, B, C, D, A"></textarea>
+                <div id="numberedKey">
+                  <div class="key-jump" id="keyJump">
+                    <label for="questionNumber">Go to question</label>
+                    <input class="text-input" id="questionNumber" inputmode="numeric" autocomplete="off" placeholder="No.">
+                    <button class="btn" type="button" id="jumpBtn">Go</button>
+                  </div>
+                  <p class="field-hint" id="jumpError" role="alert" hidden></p>
+                  <div id="answerGrid" role="group" aria-labelledby="keyHeading"></div>
+                </div>
+                <details id="bulkKey">
+                  <summary>Paste or edit a list of answers</summary>
+                  <label class="field-hint" for="quickAnswerInput" id="answerHelp">Separate answers with commas, spaces or new lines. Use BC if both B and C must be marked.</label>
+                  <textarea id="quickAnswerInput" aria-describedby="answerGuide quickAnswerStatus" class="text-input quick-answer-input" rows="3" spellcheck="false" autocomplete="off" autocorrect="off" placeholder="A, B, C, D, A"></textarea>
+                </details>
                 <div class="quick-answer-status" id="quickAnswerStatus" aria-live="polite" hidden></div>
                 <div class="penalty">
                   <label for="wrongPenalty" class="label">Marks deducted per wrong answer</label>

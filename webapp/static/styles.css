@@ -1231,6 +1231,27 @@ main {
   background: #fafafa;
 }
 
+#keyHeading { margin: 0; font-size: 1.1rem; }
+.key-jump { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+#questionNumber { width: 5rem; }
+#jumpError { color: var(--danger); }
+#answerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  gap: 10px 8px;
+  margin-top: 10px;
+  padding: 4px;
+  max-height: 21rem;
+  overflow-y: auto;
+}
+#answerGrid label { text-align: center; font-weight: 600; color: var(--muted); }
+#answerGrid label:focus-within { color: var(--primary); }
+#answerGrid input { text-align: center; padding-inline: 4px; margin-top: 3px; font-weight: 600; }
+#answerGrid input:focus { outline: 2px solid var(--primary); outline-offset: 1px; background: #effaf7; }
+#answerGrid input[aria-invalid="true"] { border-color: var(--danger); background: #fff1ef; }
+#answerGrid input:read-only { background: var(--bg); font-size: .9rem; }
+#bulkKey summary { padding: 12px 0; color: var(--primary); font-weight: 600; }
+
 .quick-answer-input {
   display: block;
   margin-top: 8px;

@@ -669,10 +669,7 @@
     return `${fields[0]}, ${fields[1]} … ${last}`;
   }
 
-  function chooseAnswerFields(allFields, count) {
-    if (!allFields.length) {
-      return { error: "This template has no fields to match answers against. Check template.json." };
-    }
+  function orderedQuestions(allFields) {
     const withNumbers = [];
     for (const field of allFields) {
       const match = QUESTION_LABEL_RE.exec(field);
@@ -681,7 +678,14 @@
     withNumbers.sort((a, b) => a.number - b.number);
     const questionFields = withNumbers.map((entry) => entry.field);
 
-    const fields = questionFields.length ? questionFields : allFields;
+    return questionFields.length ? questionFields : allFields;
+  }
+
+  function chooseAnswerFields(allFields, count) {
+    if (!allFields.length) {
+      return { error: "This template has no fields to match answers against. Check template.json." };
+    }
+    const fields = orderedQuestions(allFields);
     if (count > 0 && count <= fields.length) {
       return { fields: fields.slice(0, count), total: fields.length };
     }
@@ -815,11 +819,111 @@
     updateDirtyUI();
   }
 
-  function applyQuickAnswers() {
+  function drawAnswerGrid(fields, answers = [], fixed = false) {
+    const grid = byId("answerGrid");
+    const ed = state.editor;
+    ed.fixedKey = fixed;
+    ed.gridFields = fields;
+    byId("numberedKey").hidden = !fields.length;
+    byId("keyJump").hidden = fields.length < 12;
+    byId("questionNumber").value = "";
+    byId("jumpError").hidden = true;
+    grid.replaceChildren();
+    grid.scrollTop = 0;
+    ed.cells = fields.map((field, index) => {
+      const name = field.replace(/^q(\d+)$/i, "Q$1");
+      const label = el("label", null, name);
+      const input = el("input", "text-input");
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.autocapitalize = "characters";
+      input.setAttribute("aria-describedby", "quickAnswerStatus");
+      const answer = answers[index];
+      if (Array.isArray(answer)) {
+        input.value = answer.map(item => Array.isArray(item) ? item[0] : item).join("/");
+        input.readOnly = true;
+        input.title = "Edit these alternatives in Advanced scoring and JSON";
+      } else {
+        input.value = answer ?? "";
+      }
+      input.addEventListener("focus", () => input.select());
+      input.addEventListener("click", () => input.select());
+      input.addEventListener("keydown", event => {
+        if (event.key !== "Enter" || event.isComposing) return;
+        event.preventDefault();
+        ed.cells[index + 1]?.focus();
+      });
+      label.append(input);
+      grid.append(label);
+      return input;
+    });
+  }
+
+  function jumpToQuestion() {
+    const { cells, gridFields } = state.editor;
+    const number = Number(byId("questionNumber").value);
+    const index = gridFields.findIndex((field, i) => {
+      const match = QUESTION_LABEL_RE.exec(field);
+      return (match ? Number(match[1]) : i + 1) === number;
+    });
+    const error = byId("jumpError");
+    error.hidden = index >= 0;
+    if (index < 0) {
+      error.textContent = "Enter a question number shown on this sheet.";
+      return;
+    }
+    cells[index].scrollIntoView({ block: "center" });
+    cells[index].focus({ preventScroll: true });
+    cells[index].select();
+  }
+
+  function editNumberedAnswer(event) {
+    const ed = state.editor;
+    const input = event.target;
+    if (event.isComposing || input.readOnly) return;
+    setMsg(byId("msg-evaluation"), null);
+    if (input.value !== input.value.toUpperCase()) input.value = input.value.toUpperCase();
+    const values = ed.cells.map(cell => cell.value.trim());
+    if (!ed.fixedKey) {
+      while (values.length && !values.at(-1)) values.pop();
+    }
+    const invalid = values.findIndex((value, i) =>
+      !ed.cells[i].readOnly && !/^[A-Z0-9]+$/.test(value));
+    for (const cell of ed.cells) cell.removeAttribute("aria-invalid");
+    const bulk = byId("quickAnswerInput");
+    if (!ed.fixedKey) bulk.value = values.join(", ");
+    if (invalid >= 0) {
+      ed.cells[invalid].setAttribute("aria-invalid", "true");
+      ed.quickPending = true;
+      updateDirtyUI();
+      setQuickStatus("error", `Enter an answer for ${ed.gridFields[invalid]} using letters or digits. Later answers will stay in place.`);
+      return;
+    }
+    if (!ed.fixedKey) {
+      applyQuickAnswers(true);
+      return;
+    }
+    // Keep custom question order, weighted choices and alternative answers intact.
+    const textarea = editorTextarea("evaluation");
+    const key = JSON.parse(textarea.value);
+    key.options.answers_in_order = values.map((value, i) =>
+      ed.cells[i].readOnly ? key.options.answers_in_order[i] : value);
+    textarea.value = `${JSON.stringify(key, null, 2)}\n`;
+    ed.quickPending = false;
+    updateDirtyUI();
+    setQuickStatus("ok", "Ready to save.");
+    setMsg(byId("msg-evaluation"), null);
+  }
+
+  function applyQuickAnswers(fromGrid = false) {
     const ed = state.editor;
     if (!ed) return;
     const input = byId("quickAnswerInput");
     const textarea = editorTextarea("evaluation");
+    if (!fromGrid) {
+      byId("numberedKey").hidden = true;
+      updateAnswerGuide();
+    }
     // Rebuild from the original rules so deleting and retyping restores section weights.
     if (!ed.quickEdited) ed.quickSource = textarea.value;
     ed.quickEdited = true;
@@ -827,7 +931,12 @@
     updateDirtyUI();
     setMsg(byId("msg-evaluation"), null);
     if (!input.value.trim()) {
+      if (!fromGrid) drawAnswerGrid(ed.defaultFields);
       setQuickStatus("error", "Enter the correct answers before saving.");
+      return;
+    }
+    if (/^\s*,|,\s*,/.test(input.value)) {
+      setQuickStatus("error", "Fill the missing answer between commas before saving.");
       return;
     }
     const parsed = parseQuickAnswers(input.value);
@@ -846,6 +955,13 @@
     if (chosen.error) {
       setQuickStatus("error", chosen.error);
       return;
+    }
+    if (fromGrid && chosen.fields.some((field, i) => ed.gridFields[i] !== field)) {
+      setQuickStatus("error", "The layout changed. Check the question order in the list before saving.");
+      return;
+    }
+    if (!fromGrid) {
+      drawAnswerGrid(chosen.total === chosen.fields.length ? chosen.fields : orderedQuestions(allFields), parsed.answers);
     }
     const evaluation = buildQuickEvaluation(parsed.answers, chosen.fields, ed.quickSource);
     if (ed.penaltyOverride !== undefined) {
@@ -871,13 +987,23 @@
     setQuickStatus(null, "");
     loadPenalty(text);
     updateAnswerGuide();
-    if (!text || !text.trim()) return;
+    const ed = state.editor;
+    drawAnswerGrid(text.trim() ? [] : ed.defaultFields);
+    if (!text.trim()) return;
     try {
       const evaluation = JSON.parse(text);
       if (!evaluation || evaluation.source_type !== "custom") return;
       const answers = evaluation.options?.answers_in_order;
       if (!Array.isArray(answers) || !answers.length) return;
-      if (!answers.every(answer => typeof answer === "string" && /^[A-Za-z0-9]+$/.test(answer))) return;
+      const fields = evaluation.options.questions_in_order.flatMap(expandFieldLabel);
+      if (fields.length !== answers.length) return;
+      const fixed = !answers.every((answer, i) => typeof answer === "string" &&
+        /^[A-Za-z0-9]+$/.test(answer) && fields[i] === ed.defaultFields[i]);
+      drawAnswerGrid(fixed ? fields : ed.defaultFields, answers, fixed);
+      if (fixed) {
+        byId("answerGuide").textContent = "Edit a numbered answer below. Use Advanced scoring and JSON for alternatives or weights.";
+        return;
+      }
       input.value = answers.join(", ");
       setQuickStatus(null, `This key grades ${answers.length} question${answers.length === 1 ? "" : "s"}.`);
     } catch (_) {
@@ -892,9 +1018,9 @@
     } catch {
       // Keep the editor accessible so a broken layout can be repaired.
     }
-    const questions = fields.filter(field => QUESTION_LABEL_RE.test(field));
-    const count = questions.length || fields.length;
-    byId("answerGuide").textContent = `Enter up to ${count} answer${count === 1 ? "" : "s"} in order. Questions after your last answer won’t affect the score.`;
+    state.editor.defaultFields = orderedQuestions(fields);
+    const count = state.editor.defaultFields.length;
+    byId("answerGuide").textContent = `Tap a box to replace an answer. Enter up to ${count} in order and leave unused boxes at the end blank. Use BC for both B and C.`;
   }
 
   function editorMetaDirty() {
@@ -978,8 +1104,9 @@
     }
     syncQuickAnswerFromEvaluation(ed.saved.evaluation);
     const advanced = ed.saved.evaluation.trim() && !byId("quickAnswerInput").value;
-    byId("advancedKey").open = Boolean(advanced);
-    if (advanced) setQuickStatus(null, "This key uses advanced scoring. Entering a full set of answers here replaces its answer rules.");
+    byId("bulkKey").open = false;
+    byId("advancedKey").open = Boolean(advanced && !ed.cells.length);
+    if (advanced) setQuickStatus(null, "Pasting a new list replaces the advanced answer rules.");
     byId("metaName").value = detail.name;
     byId("metaDescription").value = detail.description || "";
     setMsg(byId("metaMsg"), null);
@@ -1059,7 +1186,13 @@
       return;
     }
     if (key === "evaluation" && ed.quickPending) {
-      byId("quickAnswerInput").focus();
+      const invalid = $("#answerGrid [aria-invalid=true]");
+      if (invalid && !byId("numberedKey").hidden) invalid.focus();
+      else if (!byId("numberedKey").hidden && !byId("bulkKey").open && ed.cells.length) ed.cells[0].focus();
+      else {
+        byId("bulkKey").open = true;
+        byId("quickAnswerInput").focus();
+      }
       return;
     }
     if (key === "evaluation" && !content.trim()) {
@@ -1082,7 +1215,9 @@
       if (key === "layout") {
         updateAnswerGuide();
         if (ed.quickEdited) {
-          applyQuickAnswers();
+          if (!ed.quickPending) applyQuickAnswers();
+        } else if (!ed.quickPending) {
+          syncQuickAnswerFromEvaluation(editorTextarea("evaluation").value);
         }
       }
       setMsg(msg, null);
@@ -1361,7 +1496,15 @@
       syncQuickAnswerFromEvaluation(event.target.value);
       updateDirtyUI();
     });
-    byId("quickAnswerInput").addEventListener("input", applyQuickAnswers);
+    byId("quickAnswerInput").addEventListener("input", () => applyQuickAnswers());
+    byId("answerGrid").addEventListener("input", editNumberedAnswer);
+    byId("jumpBtn").addEventListener("click", jumpToQuestion);
+    byId("questionNumber").addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        jumpToQuestion();
+      }
+    });
     byId("wrongPenalty").addEventListener("input", changePenalty);
     for (const button of $$("[data-penalty]")) {
       button.addEventListener("click", () => {
@@ -2014,7 +2157,8 @@
     switchView("templates");
     await openEditor(template.id, tab);
     if (state.editor?.detail.id === template.id && state.view === "templates") {
-      byId(tab === "evaluation" ? "quickAnswerInput" : "etab-layout").focus();
+      if (tab === "evaluation") (state.editor.cells[0] || byId("etab-evaluation")).focus();
+      else byId("etab-layout").focus();
     }
   }
 
