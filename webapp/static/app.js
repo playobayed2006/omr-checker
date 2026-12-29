@@ -681,23 +681,15 @@
     withNumbers.sort((a, b) => a.number - b.number);
     const questionFields = withNumbers.map((entry) => entry.field);
 
-    if (questionFields.length && questionFields.length === count) {
-      return { fields: questionFields, kind: "questions" };
+    const fields = questionFields.length ? questionFields : allFields;
+    if (count > 0 && count <= fields.length) {
+      return { fields: fields.slice(0, count), total: fields.length };
     }
+    // Preserve explicit full-field keys for layouts that also include IDs.
     if (allFields.length === count) {
-      return { fields: allFields, kind: "all" };
+      return { fields: allFields, total: count };
     }
-
-    const expected = [];
-    if (questionFields.length) {
-      expected.push(`${questionFields.length} question answers (${summarizeFieldList(questionFields)})`);
-    }
-    if (allFields.length !== questionFields.length) {
-      expected.push(`${allFields.length} total fields (${summarizeFieldList(allFields)})`);
-    }
-    return {
-      error: `Found ${count} answer${count === 1 ? "" : "s"}, but this template expects ${expected.join(" or ")}.`,
-    };
+    return { error: `Found ${count} answers. Enter up to ${fields.length} for ${summarizeFieldList(fields)}.` };
   }
 
   function buildQuickEvaluation(answers, fields, existingText) {
@@ -727,6 +719,15 @@
         // Keep defaults when the current editor text is not valid JSON yet.
       }
     }
+    // The engine requires every question in a scoring section to have a key.
+    const included = new Set(fields);
+    for (const [name, scheme] of Object.entries(markingSchemes)) {
+      if (name === "DEFAULT" || !scheme?.questions) continue;
+      const questions = [scheme.questions].flat().flatMap(expandFieldLabel);
+      const graded = questions.filter(field => included.has(field));
+      if (!graded.length) delete markingSchemes[name];
+      else if (graded.length !== questions.length) scheme.questions = graded;
+    }
     const options = {
       questions_in_order: fields,
       answers_in_order: answers,
@@ -755,6 +756,8 @@
     if (!ed) return;
     const input = byId("quickAnswerInput");
     const textarea = editorTextarea("evaluation");
+    // Rebuild from the original rules so deleting and retyping restores section weights.
+    if (!ed.quickEdited) ed.quickSource = textarea.value;
     ed.quickEdited = true;
     ed.quickPending = true;
     updateDirtyUI();
@@ -780,12 +783,12 @@
       setQuickStatus("error", chosen.error);
       return;
     }
-    const evaluation = buildQuickEvaluation(parsed.answers, chosen.fields, textarea.value);
+    const evaluation = buildQuickEvaluation(parsed.answers, chosen.fields, ed.quickSource);
     textarea.value = `${JSON.stringify(evaluation, null, 2)}\n`;
     ed.quickPending = false;
     updateDirtyUI();
     setMsg(byId("msg-evaluation"), null);
-    const summary = `${parsed.answers.length} answer${parsed.answers.length === 1 ? "" : "s"} mapped to ${summarizeFieldList(chosen.fields)}.`;
+    const summary = `Grading ${chosen.fields.length} of ${chosen.total} (${summarizeFieldList(chosen.fields)}).`;
     setQuickStatus("ok", `${summary} Ready to save.`);
     byId("quickAnswerStatus").dataset.summary = summary;
   }
@@ -805,7 +808,7 @@
       if (!Array.isArray(answers) || !answers.length) return;
       if (!answers.every(answer => typeof answer === "string" && /^[A-Za-z0-9]+$/.test(answer))) return;
       input.value = answers.join(", ");
-      setQuickStatus(null, "These answers match the current key.");
+      setQuickStatus(null, `This key grades ${answers.length} question${answers.length === 1 ? "" : "s"}.`);
     } catch (_) {
       // The advanced editor can contain incomplete JSON while typing.
     }
@@ -820,7 +823,7 @@
     }
     const questions = fields.filter(field => QUESTION_LABEL_RE.test(field));
     const count = questions.length || fields.length;
-    byId("answerGuide").textContent = `Enter ${count} answer${count === 1 ? "" : "s"} in order.` +
+    byId("answerGuide").textContent = `Enter up to ${count} answer${count === 1 ? "" : "s"} in order. Questions after your last answer won’t affect the score.` +
       (text.trim() ? "" : " Each correct answer earns 1 point. Wrong and blank answers earn 0.");
   }
 
