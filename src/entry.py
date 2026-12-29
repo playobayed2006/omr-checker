@@ -124,6 +124,7 @@ def process_dir(
             local_evaluation_path,
             template,
             tuning_config,
+            grading_details=args.get("grading_details"),
         )
 
         excluded_files.extend(

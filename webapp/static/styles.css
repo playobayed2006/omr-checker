@@ -843,6 +843,62 @@ main {
   font-size: 0.83rem;
 }
 
+/* Graded answers */
+.grade-correct { background: #e6f6eb; color: #165632; }
+.grade-incorrect { background: #ffeded; color: #962321; }
+.grade-unmarked { background: #eff1f4; color: #404c59; }
+
+.grading-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.grading-summary > div {
+  padding: 10px;
+  border-radius: 9px;
+  text-align: center;
+}
+
+.grading-summary strong { display: block; font-size: 1.4rem; }
+.grading-summary span { font-size: .92rem; }
+.deductions { grid-column: 1 / -1; margin: 2px 0 0; }
+
+.review-head, .review-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.review-head { justify-content: space-between; margin: 16px 0 10px; }
+.review-head h3 { font-size: 1.06rem; margin: 0; }
+.review-head [aria-pressed="true"] { background: var(--primary); color: white; }
+.review-list { padding: 0; margin: 0; list-style: none; }
+.review-list li {
+  display: grid;
+  grid-template-columns: minmax(3rem, 12%) 7rem 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  margin-bottom: 5px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.verdict { font-weight: 600; }
+.review-marks { text-align: right; font-variant-numeric: tabular-nums; }
+.ungraded summary { padding: 12px 0; color: var(--muted); }
+
+@media (max-width: 600px) {
+  .review-list li { grid-template-columns: minmax(2.5rem, 20%) 1fr auto; }
+  .review-detail { grid-column: 1 / -1; grid-row: 2; }
+  .grading-summary { grid-template-columns: 1fr 1fr 1.5fr; gap: 4px; }
+  .grading-summary > div { padding-inline: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .grading-summary span { font-size: .85rem; }
+}
+
 .page-card-head {
   display: flex;
   align-items: center;
@@ -1184,6 +1240,39 @@ main {
   font-size: 16px;
   line-height: 1.45;
 }
+
+.penalty {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.penalty-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.penalty-controls .btn {
+  flex: 1 0 auto;
+  padding-inline: 9px;
+  transition-property: transform;
+}
+
+.penalty-controls .btn[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: white;
+}
+
+#wrongPenalty {
+  flex: 2 1 120px;
+  min-width: 0;
+  width: auto;
+}
+
+#penaltyStatus.is-error { color: var(--danger); }
 
 .quick-answer-status {
   margin-top: 6px;

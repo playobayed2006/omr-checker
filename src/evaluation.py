@@ -189,8 +189,9 @@ class SectionMarkingScheme:
 class EvaluationConfig:
     """Note: this instance will be reused for multiple omr sheets"""
 
-    def __init__(self, curr_dir, evaluation_path, template, tuning_config):
+    def __init__(self, curr_dir, evaluation_path, template, tuning_config, grading_details=None):
         self.path = evaluation_path
+        self.grading_details = grading_details
         evaluation_json = open_evaluation_with_validation(evaluation_path)
         options, marking_schemes, source_type = map(
             evaluation_json.get, ["options", "marking_schemes", "source_type"]
@@ -343,9 +344,21 @@ class EvaluationConfig:
                 f"No answer given for potential questions in OMR response: {missing_prefixed_questions}"
             )
 
-    def match_answer_for_question(self, current_score, question, marked_answer):
+    def match_answer_for_question(self, current_score, question, marked_answer, details=None):
         answer_matcher = self.question_to_answer_matcher[question]
         question_verdict, delta = answer_matcher.get_verdict_marking(marked_answer)
+        if details is not None:
+            accepted = answer_matcher.answer_item
+            if answer_matcher.answer_type == "standard":
+                accepted = [accepted]
+            elif answer_matcher.answer_type == "multiple-correct-weighted":
+                accepted = [answer for answer, _ in accepted]
+            details[question] = {
+                "status": question_verdict.split("-", 1)[0],
+                "marked": marked_answer,
+                "accepted": accepted,
+                "marks": delta,
+            }
         self.conditionally_add_explanation(
             answer_matcher,
             delta,
@@ -532,14 +545,17 @@ def evaluate_concatenated_response(
     concatenated_response, evaluation_config, file_path, evaluation_output_dir
 ):
     evaluation_config.prepare_and_validate_omr_response(concatenated_response)
+    details = {} if evaluation_config.grading_details is not None else None
     current_score = 0.0
     for question in evaluation_config.questions_in_order:
         marked_answer = concatenated_response[question]
         delta = evaluation_config.match_answer_for_question(
-            current_score, question, marked_answer
+            current_score, question, marked_answer, details
         )
         current_score += delta
 
+    if details is not None:
+        evaluation_config.grading_details[file_path.name] = details
     evaluation_config.conditionally_print_explanation()
     evaluation_config.conditionally_save_explanation_csv(
         file_path, evaluation_output_dir

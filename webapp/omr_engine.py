@@ -891,6 +891,7 @@ def run_omr(
                     + ". Upload them under Templates -> Assets."
                 )
 
+            grading_details: dict[str, dict] = {}
             run_error: str | None = None
             with _capture_logs() as cap:
                 try:
@@ -898,6 +899,7 @@ def run_omr(
                         work,
                         {
                             "output_dir": str(out_dir),
+                            "grading_details": grading_details,
                             "setLayout": False,
                             "autoAlign": False,
                             "debug": True,
@@ -1006,6 +1008,8 @@ def run_omr(
                     "marked_image": marked_name,
                     "multi_marked": page.multi_marked,
                 }
+                if page.score is not None and page.file_id in grading_details:
+                    item["grading"] = grading_details[page.file_id]
                 if page.multi_marked:
                     item["note"] = (
                         "Skipped: more than one bubble was marked in a field and this template "

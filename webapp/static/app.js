@@ -751,6 +751,70 @@
     status.hidden = !text;
   }
 
+  function parsePenalty(value) {
+    const amount = value.trim().replace(/^[-−]/, "").replace(",", ".");
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+|\d+\/\d+)$/.test(amount)) return null;
+    const [numerator, denominator = 1] = amount.split("/").map(Number);
+    if (!denominator || !Number.isFinite(denominator) || !Number.isFinite(numerator)) return null;
+    if (!numerator) return "0";
+    return amount.includes("/") ? `-${amount}` : String(-numerator);
+  }
+
+  function showPenalty(schemes, error = "") {
+    const input = byId("wrongPenalty");
+    const status = byId("penaltyStatus");
+    const rule = schemes?.DEFAULT;
+    const score = String(rule?.incorrect ?? 0);
+    input.setAttribute("aria-invalid", String(Boolean(error)));
+    status.classList.toggle("is-error", Boolean(error));
+    for (const button of $$("[data-penalty]")) {
+      button.disabled = input.disabled;
+      button.setAttribute("aria-pressed", String(!error && score === parsePenalty(button.dataset.penalty)));
+    }
+    const sections = Object.keys(schemes || {}).some(name => name !== "DEFAULT");
+    status.textContent = error || `Correct ${rule?.correct ?? 1} · Wrong ${score} · Blank ${rule?.unmarked ?? 0}` +
+      (sections ? ". Sections with their own scoring keep their rules." : "");
+  }
+
+  function loadPenalty(text) {
+    const ed = state.editor;
+    const input = byId("wrongPenalty");
+    ed.penaltyOverride = undefined;
+    ed.penaltyPending = false;
+    let schemes;
+    if (text.trim()) {
+      try {
+        schemes = JSON.parse(text)?.marking_schemes;
+      } catch {
+        // The JSON editor may still contain a partial key.
+      }
+    }
+    input.disabled = Boolean(text.trim() && !schemes?.DEFAULT);
+    input.value = input.disabled ? "" : String(schemes?.DEFAULT?.incorrect ?? 0).replace(/^-/, "");
+    showPenalty(schemes, input.disabled ? "Complete the scoring rules in Advanced scoring and JSON first." : "");
+  }
+
+  function changePenalty() {
+    const ed = state.editor;
+    const textarea = editorTextarea("evaluation");
+    const score = parsePenalty(byId("wrongPenalty").value);
+    setMsg(byId("msg-evaluation"), null);
+    ed.penaltyPending = score === null || !textarea.value.trim();
+    if (score === null) {
+      showPenalty(null, "Enter 0 for no penalty, a number like 0.25, or a fraction like 1/3.");
+    } else {
+      ed.penaltyOverride = score;
+      const key = textarea.value.trim() ? JSON.parse(textarea.value) : null;
+      const schemes = key?.marking_schemes || { DEFAULT: {} };
+      schemes.DEFAULT.incorrect = score;
+      if (key) textarea.value = `${JSON.stringify(key, null, 2)}\n`;
+      showPenalty(schemes);
+      const status = byId("quickAnswerStatus");
+      if (status.dataset.summary) status.textContent = status.dataset.summary;
+    }
+    updateDirtyUI();
+  }
+
   function applyQuickAnswers() {
     const ed = state.editor;
     if (!ed) return;
@@ -784,6 +848,12 @@
       return;
     }
     const evaluation = buildQuickEvaluation(parsed.answers, chosen.fields, ed.quickSource);
+    if (ed.penaltyOverride !== undefined) {
+      evaluation.marking_schemes.DEFAULT.incorrect = ed.penaltyOverride;
+    }
+    if (byId("wrongPenalty").disabled) loadPenalty(JSON.stringify(evaluation));
+    ed.penaltyPending = byId("wrongPenalty").getAttribute("aria-invalid") === "true";
+    if (!ed.penaltyPending) showPenalty(evaluation.marking_schemes);
     textarea.value = `${JSON.stringify(evaluation, null, 2)}\n`;
     ed.quickPending = false;
     updateDirtyUI();
@@ -799,7 +869,8 @@
     state.editor.quickEdited = false;
     input.value = "";
     setQuickStatus(null, "");
-    updateAnswerGuide(text);
+    loadPenalty(text);
+    updateAnswerGuide();
     if (!text || !text.trim()) return;
     try {
       const evaluation = JSON.parse(text);
@@ -814,7 +885,7 @@
     }
   }
 
-  function updateAnswerGuide(text) {
+  function updateAnswerGuide() {
     let fields = [];
     try {
       fields = templateFieldsFromLayout(state.editor.saved.layout);
@@ -823,8 +894,7 @@
     }
     const questions = fields.filter(field => QUESTION_LABEL_RE.test(field));
     const count = questions.length || fields.length;
-    byId("answerGuide").textContent = `Enter up to ${count} answer${count === 1 ? "" : "s"} in order. Questions after your last answer won’t affect the score.` +
-      (text.trim() ? "" : " Each correct answer earns 1 point. Wrong and blank answers earn 0.");
+    byId("answerGuide").textContent = `Enter up to ${count} answer${count === 1 ? "" : "s"} in order. Questions after your last answer won’t affect the score.`;
   }
 
   function editorMetaDirty() {
@@ -839,7 +909,7 @@
   function anyEditorDirty() {
     const ed = state.editor;
     if (!ed) return false;
-    if (ed.quickPending) return true;
+    if (ed.quickPending || ed.penaltyPending) return true;
     if (["layout", "config", "evaluation"].some((key) => editorTextarea(key).value !== ed.saved[key])) {
       return true;
     }
@@ -850,7 +920,7 @@
     const ed = state.editor;
     if (!ed) return;
     for (const key of ["layout", "config", "evaluation"]) {
-      byId(`etab-${key}`).classList.toggle("is-dirty", editorTextarea(key).value !== ed.saved[key] || (key === "evaluation" && ed.quickPending));
+      byId(`etab-${key}`).classList.toggle("is-dirty", editorTextarea(key).value !== ed.saved[key] || (key === "evaluation" && (ed.quickPending || ed.penaltyPending)));
     }
     byId("etab-details").classList.toggle("is-dirty", editorMetaDirty());
   }
@@ -984,6 +1054,10 @@
       setMsg(msg, { text: "Save the changes in Layout first, then check the question count before saving the key." });
       return;
     }
+    if (key === "evaluation" && ed.penaltyPending && byId("wrongPenalty").getAttribute("aria-invalid") === "true") {
+      byId("wrongPenalty").focus();
+      return;
+    }
     if (key === "evaluation" && ed.quickPending) {
       byId("quickAnswerInput").focus();
       return;
@@ -1006,13 +1080,13 @@
       ed.detail = detail;
       ed.saved[key] = content;
       if (key === "layout") {
-        updateAnswerGuide(editorTextarea("evaluation").value);
+        updateAnswerGuide();
         if (ed.quickEdited) {
           applyQuickAnswers();
         }
       }
       setMsg(msg, null);
-      if (key === "evaluation" && textarea.value === content && !ed.quickPending) {
+      if (key === "evaluation" && textarea.value === content && !ed.quickPending && !ed.penaltyPending) {
         ed.quickEdited = false;
         const quickStatus = byId("quickAnswerStatus");
         if (quickStatus.classList.contains("is-ok") && quickStatus.dataset.summary) {
@@ -1025,7 +1099,7 @@
       if (state.editor !== ed || !refreshed) return;
       toast(key === "evaluation" ? "Answer key saved" : `${filename} saved`);
       if (grade && canGradeSheet() && state.view === "templates" &&
-          textarea.value === content && !ed.quickPending && getResultTemplate()?.has_evaluation) {
+          textarea.value === content && !ed.quickPending && !ed.penaltyPending && getResultTemplate()?.has_evaluation) {
         selectLayout(ed.detail.id);
         switchView("check");
         byId("checkForm").requestSubmit();
@@ -1288,6 +1362,13 @@
       updateDirtyUI();
     });
     byId("quickAnswerInput").addEventListener("input", applyQuickAnswers);
+    byId("wrongPenalty").addEventListener("input", changePenalty);
+    for (const button of $$("[data-penalty]")) {
+      button.addEventListener("click", () => {
+        byId("wrongPenalty").value = button.dataset.penalty;
+        changePenalty();
+      });
+    }
     for (const button of $$("[data-format]")) {
       button.addEventListener("click", () => formatEditorJson(button.dataset.format));
     }
@@ -1656,6 +1737,7 @@
         return;
       }
       clearCheckError();
+      byId("toast").classList.remove("is-visible");
       setBusy(true);
       const form = new FormData();
       if (!auto) form.append("template_id", template.id);
@@ -1731,7 +1813,62 @@
     }
   }
 
-  function renderPageCard(page, index) {
+  const verdictLabels = { correct: "Correct", incorrect: "Wrong", unmarked: "Unanswered" };
+
+  function gradingSummary(answers) {
+    const counts = { correct: 0, incorrect: 0, unmarked: 0 };
+    let deducted = 0;
+    for (const answer of answers) {
+      counts[answer.status]++;
+      if (answer.status === "incorrect" && answer.marks < 0) deducted -= answer.marks;
+    }
+    const summary = el("div", "grading-summary");
+    for (const [status, label] of Object.entries(verdictLabels)) {
+      const item = el("div", `grade-${status}`);
+      item.append(el("strong", null, counts[status]), el("span", null, label));
+      summary.append(item);
+    }
+    summary.append(el("p", "deductions", `Marks deducted for wrong answers: ${formatScore(deducted)}`));
+    return summary;
+  }
+
+  function renderReview(grading, index) {
+    const review = el("div", "review");
+    const list = el("ol", "review-list");
+    list.id = `review-${index}`;
+    const header = el("div", "review-head");
+    header.append(el("h3", null, "Answer review"));
+    const wrong = Object.values(grading).filter(answer => answer.status === "incorrect").length;
+    if (wrong && wrong < Object.keys(grading).length) {
+      const filter = el("button", "btn btn-sm", `Wrong only (${wrong})`);
+      filter.type = "button";
+      filter.setAttribute("aria-controls", list.id);
+      filter.setAttribute("aria-pressed", "false");
+      filter.addEventListener("click", () => {
+        const active = filter.getAttribute("aria-pressed") !== "true";
+        filter.setAttribute("aria-pressed", String(active));
+        for (const row of list.children) row.hidden = active && !row.classList.contains("grade-incorrect");
+      });
+      header.append(filter);
+    }
+    for (const [question, answer] of Object.entries(grading)) {
+      const row = el("li", `grade-${answer.status}`);
+      const name = el("strong", null, question.replace(/^q(\d+)$/i, "Q$1"));
+      const verdict = el("span", "verdict", verdictLabels[answer.status]);
+      const marks = el("strong", "review-marks", (answer.marks > 0 ? "+" : "") + formatScore(answer.marks));
+      const detail = el("div", "review-detail");
+      if (answer.status !== "unmarked") detail.append(el("span", null, `Marked ${answer.marked}`));
+      if (answer.status !== "correct") {
+        detail.append(el("strong", null, `Correct answer: ${answer.accepted.join(" or ")}`));
+      }
+      row.append(name, verdict, detail, marks);
+      list.append(row);
+    }
+    review.append(header, list);
+    return review;
+  }
+
+  function renderPageCard(page, index, multiple) {
     const card = el("article", "page-card");
     const head = el("div", "page-card-head");
     head.append(el("span", "page-name", page.file_id || `Page ${index + 1}`));
@@ -1745,7 +1882,12 @@
     if (page.note) card.append(el("p", "page-note", page.note));
 
     const responses = page.responses && typeof page.responses === "object" ? page.responses : {};
-    const keys = Object.keys(responses);
+    const grading = page.grading;
+    if (grading) {
+      if (multiple) card.append(gradingSummary(Object.values(grading)));
+      card.append(renderReview(grading, index));
+    }
+    const keys = Object.keys(responses).filter(key => !grading || !Object.hasOwn(grading, key));
     if (keys.length) {
       const grid = el("div", "answers");
       for (const key of keys) {
@@ -1760,7 +1902,13 @@
         cell.append(valueNode);
         grid.append(cell);
       }
-      card.append(grid);
+      if (grading) {
+        const extra = el("details", "ungraded");
+        extra.append(el("summary", null, `Not graded (${keys.length})`), grid);
+        card.append(extra);
+      } else {
+        card.append(grid);
+      }
     }
 
     if (page.marked_image_url) {
@@ -1933,6 +2081,9 @@
       statParts.push(durationText);
       for (const part of statParts) stats.append(el("span", null, part));
       card.append(stats);
+      if (scored.length && scored.every(page => page.grading)) {
+        card.append(gradingSummary(scored.flatMap(page => Object.values(page.grading))));
+      }
       root.append(card);
       value.textContent = formatScore(Number(total) || 0);
       const actions = el("div", "auto-actions");
@@ -1972,7 +2123,7 @@
 
     if (result.auto_config) root.append(renderAutoConfig(result.auto_config));
     for (const [index, page] of pages.entries()) {
-      root.append(renderPageCard(page, index));
+      root.append(renderPageCard(page, index, pages.length > 1));
     }
   }
 
